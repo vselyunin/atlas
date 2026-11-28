@@ -210,6 +210,10 @@ request on GitHub; or, when there is no pull request, stop the session. If
 GitHub cannot be reached at all, the pull request becomes `unreachable` and
 stops locking.
 
+A failed push or pull request does not change the lock, and the ways out are
+the same: with an open pull request, close it on GitHub; without one, stop the
+session. A red dot never locks by itself.
+
 A task moved back and later moved into Working again starts or resumes its
 session as today; its next push opens a new pull request if the old one is
 closed. If the API has a way to delete a task, it is refused under the same
@@ -232,11 +236,15 @@ the earlier design and come before this table while they hold.
 | Reported commit differs from the pushed one, or push pending | blue  | pushing the work                       |
 | Pull request merged                                          | green | merged; the card is in Done            |
 | Reported commit pushed, pull request open                    | green | pull request open, with its link       |
-| Pull request closed or unreachable                           | amber | which, and that the card can be moved  |
+| Pull request closed or unreachable                           | amber | which; the card can leave Working      |
 | Turn ended, nothing committed beyond the default branch      | amber | waiting for you; nothing committed yet |
 
 The rows about the pull request hold whether the session is running, ended or
 stopped: an ended session with an open pull request is green.
+
+A task already in Done whose session was started again follows the same table:
+new commits show blue and then get a new pull request, and a failure shows red.
+The card stays in Done.
 
 The summary gains the pull request's number, URL and state so the panel can
 link to it. New reasons are added to `SessionReasonSchema` for the rows above;
