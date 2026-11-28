@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL_VERSION, REPOSITORY_PUSH_CAPABILITY, taskBranchName } from '@atlas/contracts';
-import type { RepositoryPushResult, SessionWork, Task, TaskWorkErrorCode } from '@atlas/contracts';
+import type {
+  RepositoryPushResult,
+  SessionWork,
+  Task,
+  TaskStatus,
+  TaskWorkErrorCode,
+} from '@atlas/contracts';
 import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { ApiContext } from '../db/client.js';
@@ -11,6 +17,8 @@ import type { GitHubClient, PullRequest } from '../github/client.js';
 import type { CredentialBroker } from '../github/credentials.js';
 import { storedLink } from '../github/links.js';
 import type { StoredLink } from '../github/links.js';
+import { ApiError } from '../http/errors.js';
+import type { WorkView } from '../sessions/status.js';
 import { moveTaskToDone } from '../tasks/service.js';
 import type { WorkerRegistry } from '../workers/registry.js';
 import type { TaskWorkRow, TaskWorkStore } from './store.js';
@@ -84,9 +92,13 @@ export type TaskPullRequestsOptions = {
   // Used by the pull request step and the merge poll; absent while sign-in is off.
   github?: { appFile: AppFile; client: GitHubClient };
   timers?: PullTimers;
-  // Called after the pull request step or the merge poll changed a task's row (R6).
+  // Called after every change of a task's row (R6), and after a merged task moved to Done.
   onChange?: (taskId: string) => void;
+  // Whether the task has a session that has not exited; without it no session locks a task.
+  hasLiveProcess?: (taskId: string) => boolean;
 };
+
+export type TaskLock = 'session_live' | 'pull_request_open';
 
 export type EnabledProject = { link: StoredLink; workerId: string; relativePath: string };
 
@@ -177,20 +189,110 @@ export class TaskPullRequests {
     return { link, workerId, relativePath };
   }
 
+  // What the task has pushed and opened, for its status; undefined unless its project is
+  // `enabledFor`. A task that has reported nothing gets an empty view.
+  view(taskId: string): WorkView | undefined {
+    const task = this.options.context.db
+      .select({ projectId: tasks.projectId, status: tasks.status, updatedAt: tasks.updatedAt })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .get();
+    if (!task) return undefined;
+    const enabled = this.enabledFor(task.projectId);
+    if (!enabled) return undefined;
+    const row = this.rowFor(taskId, enabled);
+    const locked = task.status === 'working' && this.lockIn(taskId, row) !== null;
+    if (!row) {
+      return {
+        pending: false,
+        errorCode: null,
+        errorStage: null,
+        pullRequest: null,
+        committed: false,
+        since: task.updatedAt,
+        locked,
+      };
+    }
+    const { prNumber, prUrl, prState } = row;
+    return {
+      pending: row.pendingCommandId !== null || wantsPush(row) || needsPullRequest(row),
+      errorCode: row.errorCode,
+      errorStage: errorStage(row.errorCode),
+      pullRequest:
+        prNumber !== null && prUrl !== null && prState !== null
+          ? { number: prNumber, url: prUrl, state: prState }
+          : null,
+      committed: row.reportedAhead > 0 || row.pushedHead !== null,
+      since: row.updatedAt,
+      locked,
+    };
+  }
+
+  // Why a task in Working of an enabled project may not leave it, or null.
+  lockOf(task: Pick<Task, 'id' | 'projectId' | 'status'>): TaskLock | null {
+    if (task.status !== 'working') return null;
+    const enabled = this.enabledFor(task.projectId);
+    if (!enabled) return null;
+    return this.lockIn(task.id, this.rowFor(task.id, enabled));
+  }
+
+  // Refuses a change of column the lock forbids; only Atlas moves a task into Done, after its
+  // pull request was merged. Called by `moveTask` inside its transaction.
+  guardMove(task: Pick<Task, 'id' | 'projectId' | 'status'>, status: TaskStatus): void {
+    if (status === task.status) return;
+    const enabled = this.enabledFor(task.projectId);
+    if (!enabled) return;
+    if (status === 'done') {
+      throw new ApiError(
+        403,
+        'task_locked',
+        'This task reaches Done when its pull request is merged',
+      );
+    }
+    if (task.status !== 'working') return;
+    const lock = this.lockIn(task.id, this.rowFor(task.id, enabled));
+    if (lock === 'session_live') {
+      throw new ApiError(403, 'task_locked', 'Stop the session before moving this task');
+    }
+    if (lock === 'pull_request_open') {
+      throw new ApiError(
+        403,
+        'task_locked',
+        'Close or merge the pull request before moving this task',
+      );
+    }
+  }
+
+  private lockIn(taskId: string, row: TaskWorkRow | undefined): TaskLock | null {
+    if (this.options.hasLiveProcess?.(taskId)) return 'session_live';
+    if (row?.prState === 'open') return 'pull_request_open';
+    return null;
+  }
+
+  // The task's row for the project's current link; a row of an earlier link counts as none.
+  private rowFor(taskId: string, enabled: EnabledProject): TaskWorkRow | undefined {
+    const row = this.options.store.get(taskId);
+    return row?.repositoryId === enabled.link.repositoryId ? row : undefined;
+  }
+
   // `sessionId` is the task ID. The same report may arrive again, and after the session's exit.
   onWork(workerId: string, payload: SessionWork['payload']): void {
     if (this.closed) return;
-    const projectId = this.projectOf(payload.sessionId);
+    const taskId = payload.sessionId;
+    const projectId = this.projectOf(taskId);
     if (projectId === null) return;
     const enabled = this.enabledFor(projectId);
     if (!enabled || enabled.workerId !== workerId) return;
-    this.current(payload.sessionId, enabled.link.repositoryId);
-    const row = this.options.store.upsert(payload.sessionId, enabled.link.repositoryId, {
+    this.current(taskId, enabled.link.repositoryId);
+    const row = this.options.store.upsert(taskId, enabled.link.repositoryId, {
       reportedHead: payload.head,
       reportedAhead: payload.ahead,
     });
-    if (this.options.store.pendingInProject(projectId).length > 0) return;
-    this.startIfDue(row, projectId, enabled);
+    const started =
+      this.options.store.pendingInProject(projectId).length === 0 &&
+      this.startIfDue(row, projectId, enabled);
+    // A started push has told the Board already.
+    if (!started) this.changed(taskId);
   }
 
   // Accepted only from the Worker the push was sent to, for the push still pending.
@@ -222,6 +324,7 @@ export class TaskPullRequests {
         ...this.failure(row, payload.code),
       });
     }
+    this.changed(row.taskId);
     const projectId = this.projectOf(row.taskId);
     if (projectId !== null) this.startNextIn(projectId);
   }
@@ -240,6 +343,7 @@ export class TaskPullRequests {
         lostHead: row.pendingHead,
         ...this.failure(row, 'push_lost'),
       });
+      this.changed(row.taskId);
     }
     const busy = new Set<string>();
     for (const row of this.options.store.needingWork()) {
@@ -323,13 +427,17 @@ export class TaskPullRequests {
         lastPushedHead,
       },
     });
-    if (sent) return true;
+    if (sent) {
+      this.changed(row.taskId);
+      return true;
+    }
     // The connection closed in between: nothing was sent, so nothing is pending.
     void broker.release(commandId);
     store.upsert(row.taskId, row.repositoryId, {
       ...NO_PENDING,
       ...(useLost ? { lostHead: row.lostHead } : {}),
     });
+    this.changed(row.taskId);
     return false;
   }
 
@@ -519,8 +627,8 @@ export class TaskPullRequests {
         const link = projectId === null ? null : storedLink(this.options.context.db, projectId);
         if (!link) continue;
         if (link.repositoryId !== row.repositoryId) {
+          // Resets the row and tells the Board.
           this.current(row.taskId, link.repositoryId);
-          this.changed(row.taskId);
           continue;
         }
         const rows = byRepository.get(row.repositoryId) ?? [];
@@ -600,8 +708,10 @@ export class TaskPullRequests {
     if (!latest) return;
     const { store } = this.options;
     if (pull.merged) {
-      store.upsert(row.taskId, latest.repositoryId, { prState: 'merged', unreachableRounds: 0 });
+      // The move comes first: if it fails, the row still names an open pull request and the next
+      // round tries again. A task already in Done is left where it is.
       moveTaskToDone(this.options.context, row.taskId);
+      store.upsert(row.taskId, latest.repositoryId, { prState: 'merged', unreachableRounds: 0 });
     } else if (pull.state === 'closed') {
       store.upsert(row.taskId, latest.repositoryId, { prState: 'closed', unreachableRounds: 0 });
     } else if (latest.unreachableRounds !== 0) {
@@ -623,8 +733,13 @@ export class TaskPullRequests {
     this.changed(row.taskId);
   }
 
+  // Tells the Board; a failure there never undoes or stops the write before it.
   private changed(taskId: string) {
-    this.options.onChange?.(taskId);
+    try {
+      this.options.onChange?.(taskId);
+    } catch {
+      this.options.log.error({ taskId }, 'Unexpected error showing a task status');
+    }
   }
 
   private unexpected() {
@@ -637,7 +752,9 @@ export class TaskPullRequests {
     const row = this.options.store.get(taskId);
     if (!row || row.repositoryId === repositoryId) return row;
     if (row.pendingCommandId) void this.options.broker.release(row.pendingCommandId);
-    return this.options.store.upsert(taskId, repositoryId, RESET);
+    const reset = this.options.store.upsert(taskId, repositoryId, RESET);
+    this.changed(taskId);
+    return reset;
   }
 
   private projectOf(taskId: string): string | null {

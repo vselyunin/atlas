@@ -122,16 +122,19 @@ export function moveTaskToDone(context: ApiContext, taskId: string): Task | null
 }
 
 // Returns the moved task with the column it left, so callers can react to a change of column.
+// `guard` may refuse a change of column by throwing; a reorder inside one column never asks it.
 export function moveTask(
   context: ApiContext,
   taskId: string,
   { expectedRevision, status, beforeTaskId }: TaskMove,
+  guard?: (task: Task, status: TaskStatus) => void,
 ): { task: Task; previousStatus: TaskStatus } {
   return context.db.transaction(
     (tx) => {
       const task = requireCurrentTask(tx, taskId, expectedRevision);
       const unchanged = { task, previousStatus: task.status };
       if (beforeTaskId === task.id) return unchanged;
+      if (status !== task.status) guard?.(task, status);
       const destination = readColumn(tx, task.projectId, task.versionId, status).filter(
         (row) => row.id !== task.id,
       );

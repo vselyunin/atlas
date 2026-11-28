@@ -7,6 +7,7 @@ import {
   TaskPatchSchema,
   TaskResponseSchema,
 } from '@atlas/contracts';
+import type { Task, TaskStatus } from '@atlas/contracts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ApiContext } from '../db/client.js';
@@ -17,10 +18,12 @@ import { createTask, listTasks, moveTask, patchTask } from './service.js';
 const VersionParams = z.strictObject({ projectId: IdSchema, versionId: IdSchema });
 const TaskParams = z.strictObject({ taskId: IdSchema });
 
+// `guardMove` may refuse a change of column (the task lock of `pulls/service.ts`).
 export function registerTaskRoutes(
   app: FastifyInstance,
   context: ApiContext,
   sessions: SessionHub,
+  guardMove?: (task: Task, status: TaskStatus) => void,
 ) {
   const scoped = `${API_BASE_PATH}/projects/:projectId/versions/:versionId/tasks`;
   app.get(scoped, (request) => {
@@ -50,6 +53,7 @@ export function registerTaskRoutes(
       context,
       taskId,
       parseInput(TaskMoveSchema, request.body),
+      guardMove,
     );
     // The move is committed. Entering Working starts the session; leaving it drops a refused
     // start. Neither changes the response.

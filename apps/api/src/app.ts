@@ -134,7 +134,10 @@ export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
       log: app.log,
       github: projectGithub,
       timers: pullTimers,
+      onChange: (taskId) => sessions.notify(taskId),
+      hasLiveProcess: (taskId) => sessions.hasLiveProcess(taskId),
     });
+    sessions.setWorkSource((taskId) => pulls.view(taskId));
     // Stops the tick, then revokes held credentials, best-effort; each revocation is bounded by
     // the GitHub timeout.
     app.addHook('onClose', async () => {
@@ -173,7 +176,7 @@ export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
     registerProjectRoutes(app, context, registry, broker, projectGithub);
     registerVersionRoutes(app, context);
     registerWorkerRoutes(app, context);
-    registerTaskRoutes(app, context, sessions);
+    registerTaskRoutes(app, context, sessions, (task, status) => pulls.guardMove(task, status));
     registerOperationRoutes(app, context);
     registerSessionRoutes(
       app,
@@ -181,6 +184,7 @@ export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
       sessions,
       allowedOrigin,
       appFile ? authSessions : undefined,
+      (projectId) => pulls.enabledFor(projectId) !== null,
     );
     registerGateway(app, context, registry, workerToken, sessions, broker, pulls);
     pulls.start();
