@@ -354,11 +354,14 @@ a token the Worker cannot use fails with `invalid_credential`.
 - The API logs one line for every grant and refusal: the command, the Worker, the repository and
   the rights (`contents:read`, or `contents:write` for a push). It never logs the token.
 - The token is held in memory by the API and the Worker. It never reaches the database, the
-  Worker journal, a Git configuration, a command line, a log or a task's agent: the Git processes
-  run outside the agent sandbox, an agent cannot read another process's environment or the Worker
-  state directory, and by default its network filter does not allow GitHub's hosts. Do not add
-  GitHub hosts to `ATLAS_AGENT_ALLOWED_DOMAINS`, and do not run an unsandboxed Worker if this
-  matters to you (see "What the sandbox does not protect").
+  Worker journal, a Git configuration, a command line or a log. It reaches a task's agent only
+  when the agent runs unsandboxed: the Git processes run outside the agent sandbox, and a
+  sandboxed agent cannot read another process's environment or the Worker state directory, and by
+  default its network filter does not allow GitHub's hosts. An agent run with
+  `ATLAS_AGENT_SANDBOX=off`, or by a Worker run natively, runs as the Worker's own user and can
+  read the environment of a Git process that holds a token, a clone's read token or a push's
+  write token, while it runs. Do not add GitHub hosts to `ATLAS_AGENT_ALLOWED_DOMAINS`, and do not
+  run an unsandboxed Worker if this matters to you (see "What the sandbox does not protect").
 - If the API crashes, it forgets which tokens it handed out and cannot revoke them. They stay
   valid until GitHub expires them, at most an hour after they were issued.
 
@@ -403,7 +406,8 @@ a token the Worker cannot use fails with `invalid_credential`.
 - With sign-in off, a create request that carries `githubRepositoryId` is refused with 409
   `github_unavailable` and nothing is created; the Board does not offer the choice with sign-in off.
 - A Worker run natively, or with `ATLAS_AGENT_SANDBOX=off`, runs its agents as your own account,
-  which can read the environment of the Worker's Git processes while a clone runs.
+  which can read the environment of the Worker's Git processes while a clone or a push runs, and
+  so the clone's read token or the push's write token.
 - All Workers share one token; whoever has it can register as an offline Worker and receive its
   commands, and so its credentials.
 
@@ -453,7 +457,11 @@ shows that first, as before.
 
 A failure is tried again on its own: after 1, 2, 5, 15 and then every 30 minutes. The sentence
 shows the latest failure only, whether of the push or of the pull request; while both keep
-failing in turn, the wait between tries stays short. A merge shows up within about a minute. The
+failing in turn, the wait between tries stays short. A push the Worker refused because the branch
+moved after the report is not shown as a failure: the next report's commit is pushed at once,
+and without a new report the push is tried again after the same waits. A report that wants no
+push any more, because the branch has nothing ahead or is back at the commit Atlas pushed,
+clears a push failure. A merge shows up within about a minute. The
 Board refetches the tasks when it sees a merged pull request for a card it still shows outside
 Done.
 
@@ -462,7 +470,9 @@ Done.
 In such a project:
 
 - No card can be dragged into Done, from any column. Done is reached only when the task's pull
-  request is merged. Done is not offered as a drop target.
+  request is merged. Done is not offered as a drop target. One exception: a card whose pull
+  request was merged and that was moved out of Done by hand may be moved back, by drag, keyboard
+  or the task panel's status list.
 - A card in Working cannot be moved out while its session runs, or while its pull request is
   open. The Board does not let you pick it up and says why in the task panel; the API refuses
   the move (403 `task_locked`) in any case.
@@ -472,17 +482,34 @@ Ways out of a locked card:
 
 - With an open pull request: merge it on GitHub (the card goes to Done), or close it on GitHub
   (the card can leave Working once Atlas sees it, within about a minute).
-- With a running session: stop it from the task panel. Stop always works, also on a locked card.
+- With a running session: stop it from the task panel. Stop works on a locked card too, while
+  the project's Worker is online (see below for an offline Worker).
 - With both, you need both: the card stays locked until the session is stopped and the pull
   request is merged or closed.
 - If GitHub can no longer show the pull request (it, the repository or the App's access is gone)
   for five rounds in a row, Atlas treats it as unreachable and the card can leave Working.
-- Unlinking the project ends the lock for all its tasks.
+- Unlinking the project ends the lock for all its tasks. The project then no longer pushes or
+  opens pull requests, and its pull requests are no longer polled, so a merge on GitHub no longer
+  moves a card to Done.
 
 A failed push or pull request never locks or unlocks a card by itself. A card whose session is
-live while its Worker is offline stays locked; stopping it takes effect once the Worker
-reconnects. Linking the project to another repository resets what Atlas knows about its tasks'
-work; the Board shows this on its next poll, within a few seconds.
+live while its Worker is offline stays locked, and Stop is refused then (503
+`worker_unavailable`): the API keeps no stop to send later. The ways out:
+
+- The Worker reconnects. Its session sync ends every session it no longer runs, for example
+  after the Worker restarted, and a session it still runs can be stopped from the panel again.
+- The API restarts. Sessions live in the API's memory only, so after a restart the task has no
+  live session and the session no longer locks it, until the Worker reconnects and reports a
+  session it still runs.
+
+Linking the project to another repository resets what Atlas knows about its tasks' work, task by
+task, the next time Atlas uses a task's record: a report from the Worker, the timer's push or
+pull request step, or a poll round for an open pull request. The relink itself sends no message
+to the Board, but the session list counts a record of the earlier repository as empty at once,
+so the Board's next sessions poll, within a few seconds, shows the reset; the reset of a record,
+when it happens, also tells the task's session socket. Work the agent already committed reaches
+the new repository only when the Worker reports the task again: at the agent's next turn end, at
+the session's end, or the next time the Worker connects.
 
 ### Behaviour and limits
 
@@ -494,9 +521,18 @@ work; the Board shows this on its next poll, within a few seconds.
   connect; Atlas does not depend on the order.
 - Each pull request step and each poll round asks GitHub for two tokens per repository: one to
   look the repository up and one with Pull requests rights. Both are revoked after use.
-- No token reaches the database, the journal, a Git configuration, a command line, a log or a task
-  agent. The push runs from a private Git folder in the Worker state directory, so the
-  checkout's own Git config and hooks are never read.
+- No token reaches the database, the journal, a Git configuration, a command line or a log. The
+  push runs from a private Git folder in the Worker state directory, so the checkout's own Git
+  config and hooks are never read.
+- The push token can write to the repository, and it lives in the environment of the push's Git
+  process for up to 5 minutes. The Worker does nothing of its own to hide that process from an
+  agent: with the sandbox on, the agent runs in `srt`'s own process view and cannot read other
+  processes' environments (`tests/docker/credential-isolation.test.ts` checks this for the
+  Worker's own environment and for another agent's, not for a push's Git process). With `ATLAS_AGENT_SANDBOX=off`, or a Worker run
+  natively, the agent runs as the same user as the Worker and can read the push process's
+  environment while it runs, and with it a token that can write any branch of the repository
+  until it is revoked (at the push's result, or after 6 minutes) or, if the API crashed, until
+  GitHub expires it within an hour. Do not link a project whose Worker runs agents unsandboxed.
 
 ### Known limits of task pull requests
 
