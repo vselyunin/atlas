@@ -4,20 +4,20 @@ The API defaults to port 4310 and the Board to port 5173. HTTP uses `/api/v1` an
 
 ## HTTP
 
-| Method | Path under `/api/v1`                                | Request body                                                    | Success body                                               |
-| ------ | --------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------- |
-| GET    | `/projects`                                         |                                                                 | `{items: Project[]}`                                       |
-| GET    | `/projects/:projectId`                              |                                                                 | `{project: Project}`                                       |
-| POST   | `/projects`                                         | `{name, repository}`                                            | `{project: Project, operation: Operation \| null}`         |
-| GET    | `/projects/:projectId/versions`                     |                                                                 | `{items: Version[]}`                                       |
-| POST   | `/projects/:projectId/versions`                     | `{name}`                                                        | `{version: Version}`                                       |
-| GET    | `/workers`                                          |                                                                 | `{items: Worker[]}`                                        |
-| GET    | `/projects/:projectId/versions/:versionId/tasks`    |                                                                 | `{items: Task[]}`                                          |
-| GET    | `/projects/:projectId/versions/:versionId/sessions` |                                                                 | `{items: {taskId,status,reason,message,exitCode,since}[]}` |
-| POST   | `/projects/:projectId/versions/:versionId/tasks`    | `{title, description?, type?, priority?, assigneeId?, status?}` | `{task: Task}`                                             |
-| PATCH  | `/tasks/:taskId`                                    | `{expectedRevision, changes}`                                   | `{task: Task}`                                             |
-| POST   | `/tasks/:taskId/move`                               | `{expectedRevision, status, beforeTaskId}`                      | `{task: Task}`                                             |
-| GET    | `/operations/:operationId`                          |                                                                 | `{operation: Operation}`                                   |
+| Method | Path under `/api/v1`                                | Request body                                                    | Success body                                       |
+| ------ | --------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| GET    | `/projects`                                         |                                                                 | `{items: Project[]}`                               |
+| GET    | `/projects/:projectId`                              |                                                                 | `{project: Project}`                               |
+| POST   | `/projects`                                         | `{name, repository}`                                            | `{project: Project, operation: Operation \| null}` |
+| GET    | `/projects/:projectId/versions`                     |                                                                 | `{items: Version[]}`                               |
+| POST   | `/projects/:projectId/versions`                     | `{name}`                                                        | `{version: Version}`                               |
+| GET    | `/workers`                                          |                                                                 | `{items: Worker[]}`                                |
+| GET    | `/projects/:projectId/versions/:versionId/tasks`    |                                                                 | `{items: Task[]}`                                  |
+| GET    | `/projects/:projectId/versions/:versionId/sessions` |                                                                 | `{items: SessionListItem[], doneByMerge?: true}`   |
+| POST   | `/projects/:projectId/versions/:versionId/tasks`    | `{title, description?, type?, priority?, assigneeId?, status?}` | `{task: Task}`                                     |
+| PATCH  | `/tasks/:taskId`                                    | `{expectedRevision, changes}`                                   | `{task: Task}`                                     |
+| POST   | `/tasks/:taskId/move`                               | `{expectedRevision, status, beforeTaskId}`                      | `{task: Task}`                                     |
+| GET    | `/operations/:operationId`                          |                                                                 | `{operation: Operation}`                           |
 
 Successful project creation returns 201 for an existing repository and 202 for local provisioning. Task and version creation return 201. The other successful HTTP routes return 200.
 
@@ -77,7 +77,7 @@ The optional creation status extends the HTTP request only. Existing callers tha
 | ------ | ---------------------------------------------------------------------------------------------------- |
 | 400    | Invalid input                                                                                        |
 | 401    | No valid session while sign-in is on (`sign_in_required`)                                            |
-| 403    | Forbidden state, origin or role, including `owner_required` and `owner_code_invalid`                 |
+| 403    | Forbidden state, origin or role, including `owner_required`, `owner_code_invalid` and `task_locked`  |
 | 404    | Unknown entity                                                                                       |
 | 409    | Revision conflict or other conflicting state, including duplicate version names and `setup_required` |
 | 502    | GitHub did not answer as expected (`github_unavailable`)                                             |
@@ -207,13 +207,14 @@ A Worker whose user may not change file permissions in its workspace fails `repo
 
 ### Capabilities
 
-A Worker registers with one of four lists, each the one before plus one entry: `["repository.init"]`, `["repository.init","agent.session"]`, `["repository.init","agent.session","repository.clone"]` or `["repository.init","agent.session","repository.clone","agent.session.status"]`. The API rejects any other list, including `["repository.init","repository.clone"]`. The second form was added with agent sessions, the third with cloning and the fourth with session start on move, resume and status. A Worker that registers the fourth form sends `session.activity` and `session.sync`, decides itself between a first run and a resume of a task's agent, and, when its sandbox is on, marks task worktrees trusted for Claude. A Worker that sends an older form still registers.
+A Worker registers with one of five lists, each the one before plus one entry: `["repository.init"]`, `["repository.init","agent.session"]`, `["repository.init","agent.session","repository.clone"]`, `["repository.init","agent.session","repository.clone","agent.session.status"]` or `["repository.init","agent.session","repository.clone","agent.session.status","repository.push"]`. The API rejects any other list, including `["repository.init","repository.clone"]`. The second form was added with agent sessions, the third with cloning, the fourth with session start on move, resume and status, and the fifth with [task pull requests](#task-pull-requests). A Worker that registers the fourth form sends `session.activity` and `session.sync`, decides itself between a first run and a resume of a task's agent, and, when its sandbox is on, marks task worktrees trusted for Claude. A Worker that registers the fifth form also sends `session.work` and runs `repository.push`. A Worker that sends an older form still registers.
 
 Compatibility in both directions:
 
-- An older API refuses a newer Worker's registration, because its validator does not know the fourth list (or, for an API older still, the third). Update the API before the Worker.
+- An older API refuses a newer Worker's registration, because its validator does not know the fifth list (or, for an API older still, the fourth or the third). Update the API before the Worker.
 - A newer API accepts an older Worker. It never sends a Worker without `repository.clone` a clone command or a credential message. It starts no agent session on an online Worker without `agent.session.status`, neither on a move nor from the Board's button: the start is refused with the code `sessions_unsupported` (409) and the message "The project worker is too old to run agent sessions". Over the Board socket the refusal arrives as an `error` message with that text, not as an HTTP status. On a move this is recorded as a refused start, see [Start on move](#start-on-move). An older Worker would send the task prompt on every start and so run the task again.
 - The `session` message to the Board gains fields and the Board validates it strictly, and the sessions route is new, so deploy the Board and the API together.
+- A Worker without `repository.push` is never sent a push; see [Task pull requests](#task-pull-requests) for what that means for its projects.
 
 ### Clone and credentials
 
@@ -227,7 +228,7 @@ The Worker asks for a credential when it needs one, over the same connection.
 | API → Worker | `credential.grant`   | `{token,expiresAt,repository}`                              |
 | API → Worker | `credential.refusal` | `{code,message}`; the `commandId` is the one that was asked |
 
-The API grants a credential only for a clone it dispatched to that Worker, for the repository in that command, and only within 900,000 ms (15 minutes) after dispatch. The Worker waits at most 30,000 ms for a reply. The token is short-lived, is held in memory and is never written to the database, the Worker journal, a Git configuration, a command line or a log.
+The API grants a credential only for a clone it dispatched to that Worker, for the repository in that command, and only within 900,000 ms (15 minutes) after dispatch, or for a pending push with Contents write (see [Push credentials](#push-credentials)); the rest of this section describes the clone. The Worker waits at most 30,000 ms for a reply. The token is short-lived, is held in memory and is never written to the database, the Worker journal, a Git configuration, a command line or a log.
 
 The Worker registers `repository.clone` and sends one `credential.request` per clone after it has created and journaled the target folder. A refusal fails the clone with its code and message. A grant whose `repository` differs from the command's fails it with `repository_renamed` before Git contacts the host. When no reply arrives within 30,000 ms, the connection drops or the Worker stops, the clone ends as `needs_attention`. Replies for a command ID with no pending request are ignored. A clone journaled without reaching the `cloned` stage recovers as `needs_attention` (`recovery_uncertain`). A clone still queued when the Worker stops is not started and gets no result, so the API dispatches it again.
 
@@ -341,4 +342,111 @@ The API derives one status for a task from its session's state, its activity and
 
 `since` is the API's clock time of the last change of the status, `null` when the status is `none`; a refused start with no session has one. `message` carries the refusal's text, an exit message or an error detail code, and is never the agent's output or last message. A session with `exitCode` `null` and a message (a failed start, a lost session) is a problem; one with exit code 0 is `ended`.
 
-`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since}[]}` for the tasks of that version that have a session or a refused start; the other tasks are left out. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
+`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since,pullRequest?,locked?}[], doneByMerge?}` for the tasks of that version that have a session or a refused start, and, in a project with [task pull requests](#task-pull-requests), for every task whose status is not `none`; the other tasks are left out. `pullRequest`, `locked` and `doneByMerge` are described below. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
+
+## Task pull requests
+
+When an agent ends a turn with new commits on its task branch, the Worker reports the commit, the API asks the Worker to push the branch to GitHub, opens a pull request for it with its own token, locks the card in Working and moves the task to Done once the pull request is merged. This applies to a task of a project that is `local`, `ready`, [linked](#repository-links) to a repository, and whose Worker last registered the fifth capability list (with `repository.push`). Such a project is called enabled below. Every other project behaves as before.
+
+### Messages
+
+Three Worker socket messages, with the usual envelope:
+
+| Direction    | Type                     | `commandId` | Payload                                                                                       |
+| ------------ | ------------------------ | ----------- | --------------------------------------------------------------------------------------------- |
+| Worker → API | `session.work`           | none        | `{sessionId,head,ahead}`                                                                      |
+| API → Worker | `repository.push`        | required    | `{projectId,relativePath,branch,expectedHead,lastPushedHead}`                                 |
+| Worker → API | `repository.push.result` | required    | `{status:"succeeded",head}` or `{status:"failed",code}`; `code` from [the list](#error-codes) |
+
+None of them is journalled, acknowledged or replayed, and none is a `command.dispatch`: a push is not a row in `operations`, gets no `command.accepted` or `command.result_ack`, and a command result could not carry the pushed commit. All payloads are strict and carry no text from the agent: no prompt, output, last message, file name or diff, and no token.
+
+- `session.work`: `sessionId` is the task ID. `head` is the commit of the task branch `atlas/task-<task ID>` (40 or 64 hexadecimal characters), or `null` when it cannot be read. `ahead` (0 to 1,000,000) counts the commits of `head` that the default branch recorded by a clone (`refs/remotes/origin/HEAD`) does not have; a project created locally and linked later has no such ref and counts against the checkout's `HEAD`; when neither resolves, every commit of `head` counts. Both are read in the project checkout with plumbing commands, after the agent's objects were checked and copied there, and with no fetch. The Worker sends it after every status line other than `working` (the `Stop` hook yields `idle` or `needs_input`, `StopFailure` yields `error`), when a session exits, and for every task folder it knows each time it connects (with `session.sync`); at most one per task every 5 seconds, with one trailing report. An agent without hooks reports at exit and on connect only. A report is sent only while the Worker is registered; one missed while disconnected comes again on connect. It may arrive after the session's `session.exit`, because the exit report is read after the process ended, and the same report may arrive again; the API depends on neither the order nor a single delivery. The API ignores a report for an unknown task, a task of a project that is not enabled, or from a Worker other than the project's.
+- `repository.push`: the API sends it when the reported commit differs from the pushed one and `ahead > 0`, on `session.work` and on its timer, one push at a time per project. `branch` is `atlas/task-<key>` (`TASK_BRANCH_PATTERN`), `expectedHead` the reported commit, and `lastPushedHead` the commit this API last pushed for the task, or `null` for a first push. The Worker checks that the branch belongs to a worktree it made for the project and points at `expectedHead`, asks for a credential with a `credential.request` carrying the push's `commandId`, and runs one `git push` of `<expectedHead>:refs/heads/<branch>` to the address it builds from the grant's `repository` and `ATLAS_GIT_HOST_URL`, with `--force-with-lease=refs/heads/<branch>:<lastPushedHead>` when there is one. Without a lease only a new branch or a fast-forward succeeds. The push runs from a private, empty Git folder in the Worker's state directory that borrows the checkout's objects, so the checkout's config, address rewrites and hooks are never read; no tags, submodules, hooks or signing. The Worker limits the Git process to 5 minutes and deduplicates pushes by command ID.
+- `repository.push.result`: sent only on the connection that delivered the push. A push whose connection closed gets no result. The API accepts it only from the Worker the push was sent to, for the push still pending, and releases the credential on it. `head_moved` is not counted as a failure: the next report carries the new commit.
+
+### Push credentials
+
+The [credential broker](#clone-and-credentials) has a second source. A `credential.request` whose `commandId` is not an operation is looked up as the pending push of a task. It is granted only while that push is pending, for the Worker it was sent to (`wrong_connection` otherwise), on the connection it was sent on, once per send, before the push's deadline (`command_finished` after it), and only while the project is still linked to the repository the push was started for (`repository_not_accessible` otherwise). The other refusal codes and the 20-second GitHub budget are those of a clone; a command ID that is neither a clone nor a pending push gets `unknown_command`.
+
+A push token is an installation token limited to the linked repository ID with `contents: write` and nothing else; a clone keeps `contents: read`. It is held for 6 minutes (`PUSH_HOLD_MS`: the Worker's 5-minute Git limit and a minute's margin), not a clone's 61, and is revoked at the first of: the push's result, the end of the hold time, a newer grant for the same push, and the API stopping. The API logs the grant with the rights `contents:write`, never the token. All other clone token rules apply unchanged.
+
+A pending push is lost when no result has arrived 7 minutes after it was sent (`PUSH_DEADLINE_MS`). The API does not send a push again on reconnect: it waits for the deadline, records `push_lost` and starts a new push on a later tick. A push sent twice, or a commit pushed again after a lost reply, does no harm: when a lease is then refused with `remote_changed`, the API tries once more with the lost commit as the lease, which Atlas pushed itself. But a push whose result was lost with a closed connection costs up to one full deadline before the retry.
+
+### The pull request and the merge poll
+
+After every successful push, the API itself, not the Worker, opens or adopts the pull request with an installation token limited to the repository and to `pull_requests: write`, revoked after use. It reads the row's pull request if there is one; if there is none, or it is closed or merged, it opens one with head `atlas/task-<key>`, base the link's stored default branch, not a draft. The title is the task title cut to 256 characters. The body is the task description cut to 60,000 characters, followed by `(Atlas cut this description.)` when it was cut, a blank line and `Opened by Atlas for task <task ID>.`; an empty description gives only that line. When GitHub answers that a pull request for the head exists, the API adopts the open one. A commit pushed after a merge that Atlas had not seen yet gets a new pull request.
+
+A timer runs every 60 seconds (`PULL_TICK_MS`; tests inject `pullTimers`). Each tick clears lost pushes, starts the pushes that are due (one per project), retries due pull request steps, and reads every pull request in state `open` once, with one `pull_requests: read` token per repository per round. A merged pull request moves the task to the end of Done in the same round. This move is made by Atlas, is not subject to the lock, raises the task's revision like any move, and leaves a task already in Done where it is; a running session is left alone. A closed one becomes `closed`. A pull request or repository that GitHub reports as not found, not accessible or unauthorized for 5 rounds in a row (`UNREACHABLE_ROUNDS`) becomes `unreachable`; any other error is logged as a code and tried again next round. After an API restart the timer continues from the table `task_work`.
+
+Each pull request step and each poll round first looks the repository up by ID, which mints a metadata-read token, and then mints the Pull requests token. So a step or a round mints two tokens per repository, not one.
+
+Failures back off per task, 1, 2, 5, 15 and then 30 minutes (`PUSH_BACKOFF_MS`), counted in a row for the same step. One column holds the error of both steps, so the error shown is the latest failure of either; when the push and the pull request step keep failing in turn, the count starts again at each change of step and the wait does not grow beyond the first steps. A successful push clears the error; a successful pull request step clears it unless a push failure was written meanwhile.
+
+When a project is linked to another repository, the stored work of its tasks is reset the next time it is used, and a pending push of the earlier link gets no token. No Board socket message is sent for the relink itself; the Board shows the reset on its next sessions poll.
+
+### Error codes
+
+A failed push or pull request step stores one code of `TaskWorkErrorCodeSchema`, a closed list. The session summary's `message` carries the code, never free text, and the Board turns it into a sentence.
+
+| Code                        | From   | When                                                                                  |
+| --------------------------- | ------ | ------------------------------------------------------------------------------------- |
+| `invalid_branch`            | Worker | The branch is not `atlas/task-<key>`                                                  |
+| `unknown_worktree`          | Worker | No worktree the Worker made for this project has that branch                          |
+| `head_moved`                | Worker | The branch no longer points at `expectedHead`, or not at a commit; not a failure      |
+| `credential_refused`        | Worker | The API refused the credential                                                        |
+| `credential_unavailable`    | Worker | No credential reply arrived                                                           |
+| `invalid_credential`        | Worker | The token could not be used                                                           |
+| `invalid_repository`        | Worker | No usable address could be built from the grant                                       |
+| `remote_changed`            | Worker | The lease was refused or the update was not a fast-forward: someone else pushed there |
+| `push_rejected`             | Worker | GitHub refused the update, for example a change under `.github/workflows`             |
+| `push_timeout`              | Worker | Git ran longer than 5 minutes                                                         |
+| `push_interrupted`          | Worker | The Worker stopped during the push                                                    |
+| `git_failed`                | Worker | Git failed otherwise                                                                  |
+| `push_lost`                 | API    | No result within the 7-minute deadline                                                |
+| `github_unavailable`        | API    | The App file is missing or unreadable, or GitHub failed                               |
+| `repository_not_accessible` | API    | The App no longer covers the repository                                               |
+| `no_base_branch`            | API    | GitHub refused the base branch, for example in a repository that has no branch yet    |
+| `pull_request_rejected`     | API    | GitHub refused the pull request otherwise                                             |
+
+The last four belong to the pull request step (reason `pull_request_failed`), all others to the push (reason `push_failed`).
+
+### Status, link and lock in the session list
+
+For a task of an enabled project the summary has two optional fields: `pullRequest: {number,url,state}` once the task has a pull request (`state` is `open`, `merged`, `closed` or `unreachable`; a new pull request replaces it), and `locked: true` while the task may not leave Working. The list has `doneByMerge: true` when the project is enabled: no task of it can be moved into Done by hand. The new reasons are decided after the [session status](#session-status) as follows, first match wins. A refused start, and a live session that is starting, working, asking, failed or whose Worker is offline, show their own status first; only a session that ended its turn (`idle`) or ended gives way.
+
+| `status`      | `reason`                   | When                                                                                  |
+| ------------- | -------------------------- | ------------------------------------------------------------------------------------- |
+| `problem`     | `push_failed`              | The last push failed and has not succeeded since; `message` is the code               |
+| `problem`     | `pull_request_failed`      | The last pull request step failed; `message` is the code                              |
+| `working`     | `pushing`                  | A push is pending, a reported commit waits for its push, or a pushed one for its step |
+| `finished`    | `pull_request_merged`      | The pull request was merged; the task is in Done                                      |
+| `finished`    | `pull_request_open`        | The pushed commit has an open pull request                                            |
+| `needs_input` | `pull_request_closed`      | The pull request was closed without a merge                                           |
+| `needs_input` | `pull_request_unreachable` | GitHub no longer shows the pull request                                               |
+| `needs_input` | `nothing_committed`        | The session ended its turn and the task branch has no commits of its own              |
+
+These hold whether the session is idle, ended or stopped: an ended session with an open pull request is `finished`. The Board `session` socket message keeps its shape and gains only the new reasons; the Board takes the link from the list.
+
+### The lock
+
+`POST /tasks/:taskId/move` checks the lock inside its transaction, for a task of an enabled project, and answers 403 `task_locked`:
+
+- for any change of column into Done, from any column: Done is reached only by a merge;
+- for a task in Working that would leave it while its session has a live process (any state but exited);
+- for a task in Working that would leave it while its pull request is `open`.
+
+Reordering inside one column is not a move and is never refused. A failed push or pull request step does not change the lock, and a `closed` or `unreachable` pull request does not lock. When the session is live and the pull request is open, the card stays locked until the session is stopped and the pull request is merged or closed. Stop always works on a locked task. A live session whose Worker is offline keeps the card locked; a stop then takes effect once the Worker reconnects. Rows of an earlier link count as none. There is no route that deletes a task, so no delete is locked.
+
+### Compatibility
+
+- The fifth capability list is new; an older API refuses such a Worker's registration, so update the API first.
+- A newer API never sends `repository.push` to a Worker without the capability and does not expect `session.work` from it. Its projects are not enabled: no push, no pull request, no lock and no new summary fields, as before.
+- `session.work`, `repository.push` and `repository.push.result` are new; the credential messages are reused unchanged.
+- The summary fields, `doneByMerge`, the reasons and `task_locked` are new; the Board validates the session list strictly, so deploy the Board with the API.
+- A migration adds the table `task_work`.
+
+### Known limits of the protocol
+
+- The existing Worker runs `git rev-parse` with a task folder as its working directory in two places (`apps/worker/src/sessions/worktree.ts`, after it checked that the folder is a linked worktree it made). They are left as they are. The new code (`session.work`, `repository.push`) starts no Git process whose working directory, `-C`, `--work-tree` or `--git-dir` lies in a task worktree.
+- The Worker reads the status file every 500 ms and reports its last line. A `Stop` followed within that time by a new prompt can be missed, so no report is sent for that turn end; the next turn end or the exit reports the work.
+- Old worktrees with a short key have the branch `atlas/task-<8 characters>`, which is not the task's branch; they are neither reported nor pushed.

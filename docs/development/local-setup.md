@@ -93,10 +93,11 @@ Read these before you choose the account on the setup page.
    created the App. Use the same browser from step 2 to this step.
 
 The App asks for Contents (read and write), Pull requests (read and write) and Metadata (read).
-It does not ask for Workflows, has no webhook and subscribes to no events. Pull requests and
-Contents write are requested now so that you do not have to approve a wider right on GitHub
-later; nothing in Atlas uses them yet. Cloning uses Contents read only, and sign-in itself grants
-no repository right.
+It does not ask for Workflows, has no webhook and subscribes to no events. Atlas uses all three:
+cloning uses Contents read, pushing a task branch uses Contents write, and opening and reading a
+task's pull request uses Pull requests (see "Task pull requests"). Each token Atlas asks for is
+limited to one repository and to the one right that step needs. Sign-in itself grants no
+repository right.
 
 If setup fails after GitHub already created the App, the App exists on GitHub but Atlas has
 forgotten it. This happens when the App turns out to be public, when its rights differ from what
@@ -328,8 +329,10 @@ a token the Worker cannot use fails with `invalid_credential`.
 
 ### Credentials
 
-- The API gives a Worker a token for one command: one repository, read-only Contents, with the
-  lifetime GitHub sets (up to one hour). The token is never inside the command. The Worker asks
+- The API gives a Worker a token for one command: one repository, read-only Contents for a clone
+  and Contents write for a push of one task branch (see "Task pull requests"), with the lifetime
+  GitHub sets (up to one hour). The token is never inside the command. The rest of this list
+  describes a clone; a push token is held for 6 minutes instead of 61. The Worker asks
   for it when it is about to run Git, over the Worker socket, and the API answers only for a
   clone it sent on that same connection, once per send, and refuses a command that has finished.
 - The 15-minute window counts from the latest send of the command and limits only when a token
@@ -349,7 +352,7 @@ a token the Worker cannot use fails with `invalid_credential`.
   linked again (only a ready project can), so create a new project for the repository's new name,
   with another folder name or after removing the left-over folder.
 - The API logs one line for every grant and refusal: the command, the Worker, the repository and
-  the rights (`contents:read`). It never logs the token.
+  the rights (`contents:read`, or `contents:write` for a push). It never logs the token.
 - The token is held in memory by the API and the Worker. It never reaches the database, the
   Worker journal, a Git configuration, a command line, a log or a task's agent: the Git processes
   run outside the agent sandbox, an agent cannot read another process's environment or the Worker
@@ -377,9 +380,9 @@ a token the Worker cannot use fails with `invalid_credential`.
 
 - A cloned repository brings its own agent instructions and settings, and agents run with their
   permission prompts off. Agents can also read other projects' checkouts on the same Worker. A
-  hostile repository could therefore steer an agent to read another project. Nothing leaves the
-  machine through Atlas until pushing exists, which has to settle this; until then clone only
-  repositories you trust.
+  hostile repository could therefore steer an agent to read another project. Atlas now pushes
+  what the agent committed on its task branch to GitHub (see "Task pull requests"), so what such
+  an agent read can leave the machine in a commit. Clone only repositories you trust.
 - The workspace is normally on a case-insensitive Windows drive, a setting several past Git clone
   flaws needed. The image's Git (2.39.5 when checked) carries the fixes for the known ones, see
   `docker/worker/README.md`; rebuilding the image picks up later Debian fixes. Check the
@@ -403,6 +406,125 @@ a token the Worker cannot use fails with `invalid_credential`.
   which can read the environment of the Worker's Git processes while a clone runs.
 - All Workers share one token; whoever has it can register as an offline Worker and receive its
   commands, and so its credentials.
+
+## Task pull requests
+
+Read "Known limits of task pull requests" below before you link a project: a pull request runs
+the repository's workflows, with its secrets, on code an agent wrote, and nobody looks at it
+first.
+
+In a project that is linked to a GitHub repository and whose Worker can push (`pnpm dev` builds
+it), every task in Working works towards a pull request:
+
+1. When the agent ends a turn, or its session ends, the Worker tells the API the commit of the
+   task branch `atlas/task-<task ID>` and how many commits it has that the default branch does
+   not. It also does this for every task folder each time it connects, so work done while the API
+   was away is not lost.
+2. If that commit is new and has commits of its own, the API asks the Worker to push the branch.
+   The Worker asks for a token limited to that repository with Contents write, pushes only that
+   branch, and the API revokes the token afterwards. A first push only creates the branch or moves
+   it forward; a later one replaces only the commit Atlas pushed last, so the agent may amend or
+   rebase its own branch, but a branch someone else pushed to on GitHub is left alone and the task
+   shows the failure.
+3. The API then opens a pull request from the task branch into the default branch the link
+   recorded, with the task title as its title and the task description plus a line naming Atlas
+   and the task as its body, using a token of its own with Pull requests write, revoked after use.
+   If GitHub already has an open pull request for the branch, Atlas adopts it.
+4. About once a minute the API asks GitHub about every open pull request. When one was merged, the
+   task moves to the end of Done. A closed one leaves the card in Working.
+
+The task prompt and the agent's output never go to GitHub; the task description does, as your own
+text. Nothing here changes a project that is not linked, or whose Worker cannot push: its tasks
+move as before.
+
+### What you see
+
+The dot on the card and the sentence in the task panel follow the work once the agent has ended
+its turn or its session. While the agent works, asks you something, or has a problem, the dot
+shows that first, as before.
+
+| Dot   | Sentence                                                                                              |
+| ----- | ----------------------------------------------------------------------------------------------------- |
+| red   | "Push failed: …" or "Pull request failed: …", with what failed                                        |
+| blue  | "Pushing the work to GitHub" (also while the pull request is being opened)                            |
+| green | "Pull request open", with its link in the panel; or "Pull request merged; the card is in Done"        |
+| amber | the pull request was closed without a merge, or GitHub no longer shows it; the card can leave Working |
+| amber | "Waiting for you; nothing committed yet"                                                              |
+
+A failure is tried again on its own: after 1, 2, 5, 15 and then every 30 minutes. The sentence
+shows the latest failure only, whether of the push or of the pull request; while both keep
+failing in turn, the wait between tries stays short. A merge shows up within about a minute. The
+Board refetches the tasks when it sees a merged pull request for a card it still shows outside
+Done.
+
+### The lock
+
+In such a project:
+
+- No card can be dragged into Done, from any column. Done is reached only when the task's pull
+  request is merged. Done is not offered as a drop target.
+- A card in Working cannot be moved out while its session runs, or while its pull request is
+  open. The Board does not let you pick it up and says why in the task panel; the API refuses
+  the move (403 `task_locked`) in any case.
+- Reordering cards inside one column always works.
+
+Ways out of a locked card:
+
+- With an open pull request: merge it on GitHub (the card goes to Done), or close it on GitHub
+  (the card can leave Working once Atlas sees it, within about a minute).
+- With a running session: stop it from the task panel. Stop always works, also on a locked card.
+- With both, you need both: the card stays locked until the session is stopped and the pull
+  request is merged or closed.
+- If GitHub can no longer show the pull request (it, the repository or the App's access is gone)
+  for five rounds in a row, Atlas treats it as unreachable and the card can leave Working.
+- Unlinking the project ends the lock for all its tasks.
+
+A failed push or pull request never locks or unlocks a card by itself. A card whose session is
+live while its Worker is offline stays locked; stopping it takes effect once the Worker
+reconnects. Linking the project to another repository resets what Atlas knows about its tasks'
+work; the Board shows this on its next poll, within a few seconds.
+
+### Behaviour and limits
+
+- Pushes run one at a time per project. The Worker limits a push to 5 minutes; its token is held
+  for 6. A push whose answer never arrives counts as lost after 7 minutes and is tried again; if
+  the Worker's connection dropped during a push, the retry can therefore take up to those 7
+  minutes. Pushing the same commit twice does no harm.
+- The Worker may report a commit after it reported the session's end, and reports again on every
+  connect; Atlas does not depend on the order.
+- Each pull request step and each poll round asks GitHub for two tokens per repository: one to
+  look the repository up and one with Pull requests rights. Both are revoked after use.
+- No token reaches the database, the journal, a Git configuration, a command line, a log or a task
+  agent. The push runs from a private Git folder in the Worker state directory, so the
+  checkout's own Git config and hooks are never read.
+
+### Known limits of task pull requests
+
+- **A pull request runs the repository's workflows, with its secrets, on code an agent wrote, as
+  soon as Atlas pushes, with nobody looking first.** The branch is in the same repository, so
+  GitHub treats it as trusted. Atlas does not review what it pushes. Before you link a project,
+  check which workflows run on pull requests and which secrets they can read, or use a repository
+  without such workflows.
+- A push that changes files under `.github/workflows` is refused by GitHub, because the App has no
+  Workflows right; the task shows "Push failed: GitHub refused the push".
+- A task branch starts from the project checkout's `HEAD`. If the checkout has commits of yours
+  that are not on GitHub, or is on another branch, the pull request contains them. If the
+  repository was cloned empty, GitHub has no base branch and the pull request fails until one
+  exists.
+- The project checkout is not updated after a merge, so later tasks still branch from the old
+  `HEAD` until you pull.
+- An agent can write every `refs/heads/atlas/*` of its project, so one task's agent can move
+  another task's branch, and Atlas would push it. Agents of one project already share its
+  checkout.
+- Uncommitted files are invisible: a turn that ends with edits but no commit shows amber
+  "nothing committed yet", or green if earlier commits are pushed. Ask the agent to commit.
+- A pull request reopened on GitHub after Atlas saw it closed is not followed until the next push.
+- A merge is seen up to about a minute late. A changed default branch on GitHub is not followed:
+  Atlas keeps the branch the link recorded.
+- A task with no code change can never reach Done in such a project, except by merging some pull
+  request for it.
+- A turn end followed within half a second by a new prompt can be missed; the next turn end or the
+  session's end reports the work.
 
 ## Docker in WSL
 
