@@ -420,7 +420,12 @@ export class TaskPullRequests {
     // The lease is the commit this API last pushed; once, after a lost push was followed by a
     // refused lease, the lost commit (decision 10), which is then cleared (R5).
     const useLost = row.errorCode === 'remote_changed' && row.lostHead !== null;
-    const lastPushedHead = useLost ? row.lostHead : row.pushedHead;
+    // Without an open pull request a refused lease is not offered again: GitHub may have deleted
+    // the branch after a merge or a close, which Git refuses as a stale lease on every try. A push
+    // without a lease only creates the branch or moves it forward, so it overwrites nothing; a
+    // diverged branch is refused again as `remote_changed`, with the growing back-off.
+    const plain = !useLost && row.errorCode === 'remote_changed' && row.prState !== 'open';
+    const lastPushedHead = useLost ? row.lostHead : plain ? null : row.pushedHead;
     store.upsert(row.taskId, row.repositoryId, {
       pendingCommandId: commandId,
       pendingWorkerId: enabled.workerId,

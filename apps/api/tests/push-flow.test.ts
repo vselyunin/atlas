@@ -268,7 +268,7 @@ describe('pushing reported task work', { timeout: 30_000 }, () => {
     api.advance(PUSH_BACKOFF_MS[2] ?? 0);
     api.tick();
     const after = await nextPush(fake);
-    expect(after.payload.lastPushedHead).toBe(commit('a'));
+    expect(after.payload.lastPushedHead).toBeNull();
   });
 
   it('continues after an API restart', async () => {
