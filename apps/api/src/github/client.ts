@@ -29,6 +29,16 @@ export type GitHubClientOptions = {
   timeoutMs?: number;
 };
 
+export type PullRequest = {
+  number: number;
+  url: string;
+  state: 'open' | 'closed';
+  merged: boolean;
+};
+
+export type CreatePullRequestResult =
+  { created: PullRequest } | { exists: true } | { invalid: 'base' | 'other' };
+
 export type InstalledRepository = { installationId: number; repository: GithubRepository };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -96,6 +106,19 @@ const InstallationRepositoriesSchema = z.object({
 const InstallationTokenSchema = z.object({
   token: z.string().min(1),
   expires_at: z.string().min(1),
+});
+
+const PullRequestBodySchema = z.object({
+  number: z.int().positive(),
+  html_url: z.string().min(1),
+  state: z.enum(['open', 'closed']),
+  merged: z.boolean().optional(),
+});
+
+const ValidationFailureSchema = z.object({
+  errors: z
+    .array(z.object({ field: z.string().optional(), message: z.string().optional() }))
+    .optional(),
 });
 
 type Request = {
@@ -352,15 +375,76 @@ export class GitHubClient {
     params: {
       installationId: number;
       repositoryId: number;
-      permissions: { contents: 'read' | 'write' };
+      permissions: { contents?: 'read' | 'write'; pull_requests?: 'read' | 'write' };
     },
   ): Promise<{ token: string; expiresAt: string }> {
     const minted = await this.mint(secrets, params.installationId, {
       repository_ids: [params.repositoryId],
-      permissions: { contents: params.permissions.contents },
+      permissions: params.permissions,
     });
     if (!minted) throw new GitHubError('mint a repository token', 'not_found', 422);
     return minted;
+  }
+
+  // Null when the pull request does not exist (any more).
+  async getPullRequest(
+    token: string,
+    fullName: string,
+    number: number,
+  ): Promise<PullRequest | null> {
+    const operation = 'read a pull request';
+    const read = await this.request({
+      operation,
+      url: this.api(`${repositoryPath(fullName)}/pulls/${number}`),
+      authorization: `Bearer ${token}`,
+      allowNotFound: true,
+    });
+    if (read.status === 404) return null;
+    return toPullRequest(operation, read.body);
+  }
+
+  async findOpenPullRequest(
+    token: string,
+    fullName: string,
+    branch: string,
+  ): Promise<PullRequest | null> {
+    const operation = 'find a pull request';
+    const [owner = ''] = fullName.split('/');
+    const query = new URLSearchParams({ state: 'open', head: `${owner}:${branch}` });
+    const found = await this.request({
+      operation,
+      url: this.api(`${repositoryPath(fullName)}/pulls?${query.toString()}`),
+      authorization: `Bearer ${token}`,
+      allowNotFound: true,
+    });
+    if (found.status === 404) return null;
+    const [first] = parse(operation, z.array(z.unknown()), found.body);
+    return first === undefined ? null : toPullRequest(operation, first);
+  }
+
+  // Always opens a pull request that is not a draft. GitHub answers 422 for an existing pull
+  // request of the same branch, a missing base branch and other refusals.
+  async createPullRequest(
+    token: string,
+    fullName: string,
+    input: { title: string; body: string; head: string; base: string },
+  ): Promise<CreatePullRequestResult> {
+    const operation = 'open a pull request';
+    const created = await this.request({
+      operation,
+      method: 'POST',
+      url: this.api(`${repositoryPath(fullName)}/pulls`),
+      authorization: `Bearer ${token}`,
+      body: { ...input, draft: false },
+      allowUnprocessable: true,
+    });
+    if (created.status !== 422) return { created: toPullRequest(operation, created.body) };
+    const failure = ValidationFailureSchema.safeParse(created.body);
+    const errors = failure.success ? (failure.data.errors ?? []) : [];
+    if (errors.some((error) => /already exists/i.test(error.message ?? ''))) {
+      return { exists: true };
+    }
+    return { invalid: errors.some((error) => error.field === 'base') ? 'base' : 'other' };
   }
 
   async revokeToken(token: string): Promise<boolean> {
@@ -506,7 +590,7 @@ export class GitHubClient {
       return { status, body: null, headers: response.headers };
     }
     if (status === 422 && request.allowUnprocessable) {
-      return { status, body: null, headers: response.headers };
+      return { status, body: lenientJson(text), headers: response.headers };
     }
     if (status < 200 || status >= 300) {
       throw new GitHubError(request.operation, errorCode(response), status);
@@ -534,6 +618,30 @@ function errorCode(response: Response): GitHubErrorCode {
   if (status === 401 || status === 403) return 'unauthorized';
   if (status === 404) return 'not_found';
   return 'failed';
+}
+
+// The body of a refused request, read for its reason only.
+function lenientJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function repositoryPath(fullName: string): string {
+  const [owner = '', name = ''] = fullName.split('/');
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+}
+
+function toPullRequest(operation: string, body: unknown): PullRequest {
+  const pull = parse(operation, PullRequestBodySchema, body);
+  return {
+    number: pull.number,
+    url: pull.html_url,
+    state: pull.state,
+    merged: pull.merged ?? false,
+  };
 }
 
 function parse<T>(operation: string, schema: z.ZodType<T>, body: unknown): T {
