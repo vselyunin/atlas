@@ -4,10 +4,11 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { makeTaskFixture } from '@atlas/contracts';
 import type { Task } from '@atlas/contracts';
+import type * as DndCore from '@dnd-kit/core';
 
 const droppables = vi.hoisted(() => [] as Array<{ id: string | number; disabled?: boolean }>);
 vi.mock('@dnd-kit/core', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@dnd-kit/core')>();
+  const actual = await importOriginal<typeof DndCore>();
   return {
     ...actual,
     useDroppable: (args: Parameters<typeof actual.useDroppable>[0]) => {
