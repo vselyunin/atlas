@@ -237,12 +237,13 @@ export class TaskPullRequests {
   }
 
   // Refuses a change of column the lock forbids; only Atlas moves a task into Done, after its
-  // pull request was merged. Called by `moveTask` inside its transaction.
+  // pull request was merged, except that a task with a merged pull request that was moved out of
+  // Done may be moved back. Called by `moveTask` inside its transaction.
   guardMove(task: Pick<Task, 'id' | 'projectId' | 'status'>, status: TaskStatus): void {
     if (status === task.status) return;
     const enabled = this.enabledFor(task.projectId);
     if (!enabled) return;
-    if (status === 'done') {
+    if (status === 'done' && this.rowFor(task.id, enabled)?.prState !== 'merged') {
       throw new ApiError(
         403,
         'task_locked',
@@ -283,11 +284,20 @@ export class TaskPullRequests {
     if (projectId === null) return;
     const enabled = this.enabledFor(projectId);
     if (!enabled || enabled.workerId !== workerId) return;
-    this.current(taskId, enabled.link.repositoryId);
-    const row = this.options.store.upsert(taskId, enabled.link.repositoryId, {
+    const before = this.current(taskId, enabled.link.repositoryId);
+    let row = this.options.store.upsert(taskId, enabled.link.repositoryId, {
       reportedHead: payload.head,
       reportedAhead: payload.ahead,
     });
+    if (row.pendingCommandId === null && heldStage(row) === 'push') {
+      if (!wantsPush(row)) {
+        // Nothing to push any more: a failed or held push no longer applies.
+        row = this.options.store.upsert(taskId, row.repositoryId, NO_ERROR);
+      } else if (row.errorCode === null && before?.reportedHead !== payload.head) {
+        // The new commit a `head_moved` push waited for: it goes out without the wait.
+        row = this.options.store.upsert(taskId, row.repositoryId, NO_ERROR);
+      }
+    }
     const started =
       this.options.store.pendingInProject(projectId).length === 0 &&
       this.startIfDue(row, projectId, enabled);
@@ -312,8 +322,9 @@ export class TaskPullRequests {
       });
       this.requestPullRequest(row.taskId);
     } else if (payload.code === 'head_moved') {
-      // Not a failure: the next report carries the new commit.
-      store.upsert(row.taskId, row.repositoryId, NO_PENDING);
+      // Not shown as a failure: the next report carries the new commit and is pushed at once. Until
+      // it comes, the push waits as after a failure instead of going out again on every tick.
+      store.upsert(row.taskId, row.repositoryId, { ...NO_PENDING, ...this.pushWait(row) });
     } else {
       this.options.log.info(
         { taskId: row.taskId, commandId, code: payload.code },
@@ -331,9 +342,9 @@ export class TaskPullRequests {
 
   // Clears pushes past their deadline, then starts the pushes that are due, one per project, and
   // the pull request steps still due. The push part runs before anything is awaited. The returned
-  // promise settles when this tick's merge poll round has run.
-  tick(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+  // promise settles when this tick's merge poll round has run; an error rejects it.
+  async tick(): Promise<void> {
+    if (this.closed) return;
     const now = this.now();
     for (const row of this.options.store.pending()) {
       if (row.pendingDeadline !== null && Date.parse(row.pendingDeadline) > now) continue;
@@ -362,7 +373,7 @@ export class TaskPullRequests {
     for (const row of this.options.store.needingWork()) {
       if (needsPullRequest(row)) this.requestPullRequest(row.taskId);
     }
-    return this.poll();
+    await this.poll();
   }
 
   start(): void {
@@ -445,19 +456,33 @@ export class TaskPullRequests {
   // Failures are counted in a row per step: a failure of the other step starts the count again.
   private failure(row: TaskWorkRow, code: TaskWorkErrorCode): Partial<TaskWorkRow> {
     const now = this.now();
-    const failures = errorStage(row.errorCode) === errorStage(code) ? row.failures : 0;
-    const wait = PUSH_BACKOFF_MS[Math.min(failures, PUSH_BACKOFF_MS.length - 1)] ?? 0;
     return {
       errorCode: code,
       errorAt: new Date(now).toISOString(),
-      failures: failures + 1,
-      nextAttemptAt: new Date(now + wait).toISOString(),
+      ...this.backOff(row, errorStage(code), now),
     };
   }
 
-  // Whether the step may run now: only a failure of the same step holds it back.
+  // The wait after a `head_moved` push, which is not shown as a failure: the error columns stay
+  // as they are. While the pull request step's failure is stored, that wait is left alone.
+  private pushWait(row: TaskWorkRow): Partial<TaskWorkRow> {
+    if (errorStage(row.errorCode) === 'pull_request') return {};
+    return this.backOff(row, 'push', this.now());
+  }
+
+  private backOff(
+    row: TaskWorkRow,
+    stage: 'push' | 'pull_request' | null,
+    now: number,
+  ): Pick<TaskWorkRow, 'failures' | 'nextAttemptAt'> {
+    const failures = heldStage(row) === stage ? row.failures : 0;
+    const wait = PUSH_BACKOFF_MS[Math.min(failures, PUSH_BACKOFF_MS.length - 1)] ?? 0;
+    return { failures: failures + 1, nextAttemptAt: new Date(now + wait).toISOString() };
+  }
+
+  // Whether the step may run now: only a failure or wait of the same step holds it back.
   private due(row: TaskWorkRow, stage: 'push' | 'pull_request'): boolean {
-    if (row.nextAttemptAt === null || errorStage(row.errorCode) !== stage) return true;
+    if (row.nextAttemptAt === null || heldStage(row) !== stage) return true;
     return Date.parse(row.nextAttemptAt) <= this.now();
   }
 
@@ -519,8 +544,8 @@ export class TaskPullRequests {
         prState: 'open',
         prHead: row.pushedHead,
         unreachableRounds: 0,
-        // A push failure written meanwhile stays.
-        ...(errorStage(latest.errorCode) === 'push' ? {} : NO_ERROR),
+        // A push failure or wait written meanwhile stays.
+        ...(heldStage(latest) === 'push' ? {} : NO_ERROR),
       });
     } else {
       this.options.log.info({ taskId, code: outcome.code }, 'A task pull request step failed');
@@ -709,9 +734,20 @@ export class TaskPullRequests {
     const { store } = this.options;
     if (pull.merged) {
       // The move comes first: if it fails, the row still names an open pull request and the next
-      // round tries again. A task already in Done is left where it is.
-      moveTaskToDone(this.options.context, row.taskId);
-      store.upsert(row.taskId, latest.repositoryId, { prState: 'merged', unreachableRounds: 0 });
+      // round tries again, and the round goes on with the other rows. A task already in Done is
+      // left where it is.
+      try {
+        moveTaskToDone(this.options.context, row.taskId);
+        store.upsert(row.taskId, latest.repositoryId, { prState: 'merged', unreachableRounds: 0 });
+      } catch (error) {
+        // Only the task and the error's code, if it has one: its message might quote data.
+        const code = (error as { code?: unknown } | null)?.code;
+        this.options.log.error(
+          { taskId: row.taskId, ...(typeof code === 'string' ? { code } : {}) },
+          'Unexpected task pull request error',
+        );
+        return;
+      }
     } else if (pull.state === 'closed') {
       store.upsert(row.taskId, latest.repositoryId, { prState: 'closed', unreachableRounds: 0 });
     } else if (latest.unreachableRounds !== 0) {
@@ -775,6 +811,13 @@ export class TaskPullRequests {
 // step are not pushed).
 function wantsPush(row: TaskWorkRow): boolean {
   return row.reportedHead !== null && row.reportedHead !== row.pushedHead && row.reportedAhead > 0;
+}
+
+// The step the row's back-off holds: the stored error's, or the push for a `head_moved` wait,
+// which stores no error.
+function heldStage(row: TaskWorkRow): 'push' | 'pull_request' | null {
+  if (row.errorCode !== null) return errorStage(row.errorCode);
+  return row.nextAttemptAt === null ? null : 'push';
 }
 
 // A pushed commit the pull request step has not yet succeeded for.
