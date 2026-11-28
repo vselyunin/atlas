@@ -4,8 +4,9 @@ import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import WebSocket from 'ws';
 import type { ApiContext } from '../db/client.js';
-import { operations } from '../db/schema.js';
+import { operations, tasks } from '../db/schema.js';
 import { ApiError } from '../http/errors.js';
+import type { TaskWorkStore } from '../pulls/store.js';
 import { workerExposingAppFile } from '../setup/service.js';
 import type { AppFile } from './app-file.js';
 import { GitHubError } from './client.js';
@@ -15,9 +16,10 @@ import type { StoredLink } from './links.js';
 
 export type Credential = CredentialGrant['payload'];
 
-// The rights a clone needs. Logged by this name; the token itself is never logged.
-const CLONE_RIGHTS = { contents: 'read' } as const;
+// The rights a clone and a push need. Logged by label; the token itself is never logged.
+type Rights = { permissions: { contents: 'read' | 'write' }; label: string; holdMs: number };
 const CLONE_RIGHTS_LABEL = 'contents:read';
+const PUSH_RIGHTS_LABEL = 'contents:write';
 
 // The Worker waits CREDENTIAL_REPLY_TIMEOUT_MS (30 s) for a reply. GitHub is given at most this
 // long, so a slow GitHub ends in a refusal the Worker still receives.
@@ -27,6 +29,22 @@ export const GITHUB_GRANT_BUDGET_MS = 20_000;
 // the token, `ls-remote` and `fetch`, each limited to NETWORK_TIME_LIMIT_MS (30 minutes) in
 // apps/worker/src/repositories/clone.ts, plus a minute's margin. Keep the two in step.
 export const WORKER_GIT_BUDGET_MS = 2 * 30 * 60_000 + 60_000;
+
+// How long a push token may be in use without a result: the Worker's one push process is limited
+// to PUSH_TIME_LIMIT_MS (5 minutes) in apps/worker/src/repositories/push.ts, plus a minute's
+// margin. A pending push is lost after PUSH_DEADLINE_MS (7 minutes, pulls/service.ts).
+export const PUSH_HOLD_MS = 6 * 60_000;
+
+const CLONE_RIGHTS: Rights = {
+  permissions: { contents: 'read' },
+  label: CLONE_RIGHTS_LABEL,
+  holdMs: WORKER_GIT_BUDGET_MS,
+};
+const PUSH_RIGHTS: Rights = {
+  permissions: { contents: 'write' },
+  label: PUSH_RIGHTS_LABEL,
+  holdMs: PUSH_HOLD_MS,
+};
 
 // Requests per dispatch that may reach GitHub; later ones are refused without asking it.
 export const MAX_GITHUB_ATTEMPTS = 3;
@@ -49,7 +67,12 @@ export type CredentialBrokerOptions = {
   github?: { appFile: AppFile; client: GitHubClient };
   timers?: BrokerTimers;
   budgetMs?: number;
+  // Pending pushes: a command ID with no operation is looked up here.
+  pushes?: Pick<TaskWorkStore, 'byPendingCommand'>;
 };
+
+// What the grant and refusal log lines name besides the command and Worker.
+type Logged = { repository: string | null; rights: string };
 
 // Why a dispatch stopped being current while GitHub was being asked.
 type Ending = 'released' | 'redispatched' | 'expired' | 'closed';
@@ -77,11 +100,11 @@ const ENDING_REFUSAL: Record<Ending, () => ApiError> = {
   closed: () => new ApiError(502, 'github_unavailable', 'The API is stopping'),
 };
 
-// Hands a Worker a short-lived token for one repository, read-only, for a clone the API
-// dispatched on that same connection, once per dispatch and within the grant window. Everything
-// here is in memory. A granted token is held only to revoke it: on the command's result, when the
-// Worker's Git time limit has passed since the grant, when a newer grant replaces it, or when the
-// API stops.
+// Hands a Worker a short-lived token for one repository, for a clone (Contents read) or a pending
+// push (Contents write) the API dispatched on that same connection, once per dispatch and within
+// the grant window. Everything here is in memory. A granted token is held only to revoke it: on
+// the command's result, when the Worker's Git time limit has passed since the grant, when a newer
+// grant replaces it, or when the API stops.
 export class CredentialBroker {
   private readonly dispatches = new Map<string, Dispatch>();
   // Tokens handed out per command and not yet revoked, each with its revocation timer.
@@ -120,11 +143,11 @@ export class CredentialBroker {
 
   // Grants or refuses. A refusal is an ApiError whose code goes to the Worker.
   async request(commandId: string, workerId: string, socket: WebSocket): Promise<Credential> {
-    const logged: { repository: string | null } = { repository: null };
+    const logged: Logged = { repository: null, rights: CLONE_RIGHTS_LABEL };
     try {
       const credential = await this.grant(commandId, workerId, socket, logged);
       this.options.log.info(
-        { commandId, workerId, repository: credential.repository, rights: CLONE_RIGHTS_LABEL },
+        { commandId, workerId, repository: credential.repository, rights: logged.rights },
         'Granted a repository credential',
       );
       return credential;
@@ -142,7 +165,7 @@ export class CredentialBroker {
           commandId,
           workerId,
           repository: logged.repository,
-          rights: CLONE_RIGHTS_LABEL,
+          rights: logged.rights,
           code: refused.code,
         },
         'Refused a repository credential',
@@ -178,33 +201,10 @@ export class CredentialBroker {
     commandId: string,
     workerId: string,
     socket: WebSocket,
-    logged: { repository: string | null },
+    logged: Logged,
   ): Promise<Credential> {
     if (this.closed) throw ENDING_REFUSAL.closed();
-    const { db } = this.options.context;
-    const operation = db
-      .select({
-        projectId: operations.projectId,
-        workerId: operations.workerId,
-        kind: operations.kind,
-        state: operations.state,
-      })
-      .from(operations)
-      .where(eq(operations.id, commandId))
-      .get();
-    if (!operation) throw refusal('unknown_command', 'No command has this ID');
-    // Says nothing more about another Worker's command.
-    if (operation.workerId !== workerId) {
-      throw refusal('wrong_connection', 'The command was not dispatched on this connection');
-    }
-    const link = storedLink(db, operation.projectId);
-    logged.repository = link?.fullName ?? null;
-    if (operation.state !== 'pending' && operation.state !== 'accepted') {
-      throw refusal('command_finished', 'The command has finished');
-    }
-    if (operation.kind !== REPOSITORY_CLONE_CAPABILITY) {
-      throw refusal('wrong_kind', 'This command does not use a credential');
-    }
+    const { link, rights } = this.command(commandId, workerId, logged);
     const dispatch = this.dispatches.get(commandId);
     // Worker identity alone is not enough: all Workers share one token.
     if (!dispatch || dispatch.socket !== socket) {
@@ -241,7 +241,10 @@ export class CredentialBroker {
     dispatch.state = 'requesting';
     dispatch.attempts += 1;
     try {
-      const credential = await this.withinBudget(commandId, this.mint(commandId, link, github));
+      const credential = await this.withinBudget(
+        commandId,
+        this.mint(commandId, link, github, rights),
+      );
       if (dispatch.ended || this.dispatches.get(commandId) !== dispatch) {
         await this.drop(commandId, credential.token);
         throw ENDING_REFUSAL[dispatch.ended ?? 'redispatched']();
@@ -263,12 +266,72 @@ export class CredentialBroker {
     }
   }
 
+  // The command a credential is asked for: a clone in `operations`, else a pending push in
+  // `task_work`. Refuses a command this Worker may not use a credential for.
+  private command(
+    commandId: string,
+    workerId: string,
+    logged: Logged,
+  ): { link: StoredLink | null; rights: Rights } {
+    const { db } = this.options.context;
+    const operation = db
+      .select({
+        projectId: operations.projectId,
+        workerId: operations.workerId,
+        kind: operations.kind,
+        state: operations.state,
+      })
+      .from(operations)
+      .where(eq(operations.id, commandId))
+      .get();
+    if (!operation) return this.push(commandId, workerId, logged);
+    // Says nothing more about another Worker's command.
+    if (operation.workerId !== workerId) {
+      throw refusal('wrong_connection', 'The command was not dispatched on this connection');
+    }
+    const link = storedLink(db, operation.projectId);
+    logged.repository = link?.fullName ?? null;
+    if (operation.state !== 'pending' && operation.state !== 'accepted') {
+      throw refusal('command_finished', 'The command has finished');
+    }
+    if (operation.kind !== REPOSITORY_CLONE_CAPABILITY) {
+      throw refusal('wrong_kind', 'This command does not use a credential');
+    }
+    return { link, rights: CLONE_RIGHTS };
+  }
+
+  // A push is known only while its row names it as pending, and only before its deadline.
+  private push(
+    commandId: string,
+    workerId: string,
+    logged: Logged,
+  ): { link: StoredLink | null; rights: Rights } {
+    const row = this.options.pushes?.byPendingCommand(commandId);
+    if (!row) throw refusal('unknown_command', 'No command has this ID');
+    logged.rights = PUSH_RIGHTS_LABEL;
+    if (row.pendingWorkerId !== workerId) {
+      throw refusal('wrong_connection', 'The command was not dispatched on this connection');
+    }
+    const task = this.options.context.db
+      .select({ projectId: tasks.projectId })
+      .from(tasks)
+      .where(eq(tasks.id, row.taskId))
+      .get();
+    const link = task ? storedLink(this.options.context.db, task.projectId) : null;
+    logged.repository = link?.fullName ?? null;
+    if (row.pendingDeadline === null || this.now() > Date.parse(row.pendingDeadline)) {
+      throw refusal('command_finished', 'The command has finished');
+    }
+    return { link, rights: PUSH_RIGHTS };
+  }
+
   // Asks GitHub for the repository's current name and an installation token limited to it and to
-  // Contents read. The token is held for revocation as soon as GitHub hands it out.
+  // the command's Contents right. The token is held for revocation as soon as GitHub hands it out.
   private async mint(
     commandId: string,
     link: StoredLink,
     github: NonNullable<CredentialBrokerOptions['github']>,
+    rights: Rights,
   ): Promise<Credential> {
     let secrets: ReturnType<AppFile['read']>;
     try {
@@ -285,9 +348,9 @@ export class CredentialBroker {
       const minted = await github.client.mintToken(secrets, {
         installationId: found.installationId,
         repositoryId: link.repositoryId,
-        permissions: CLONE_RIGHTS,
+        permissions: rights.permissions,
       });
-      this.hold(commandId, minted.token);
+      this.hold(commandId, minted.token, rights.holdMs);
       const expiresAt = Date.parse(minted.expiresAt);
       if (Number.isNaN(expiresAt)) {
         await this.drop(commandId, minted.token);
@@ -346,7 +409,7 @@ export class CredentialBroker {
     dispatch.ended = 'expired';
   }
 
-  private hold(commandId: string, token: string) {
+  private hold(commandId: string, token: string, holdMs: number) {
     if (this.closed) {
       void this.revoke(token);
       return;
@@ -354,7 +417,7 @@ export class CredentialBroker {
     const tokens = this.held.get(commandId) ?? new Map<string, BrokerTimer>();
     tokens.set(
       token,
-      this.timers.set(() => void this.drop(commandId, token), WORKER_GIT_BUDGET_MS),
+      this.timers.set(() => void this.drop(commandId, token), holdMs),
     );
     this.held.set(commandId, tokens);
   }

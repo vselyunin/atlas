@@ -21,6 +21,8 @@ import { ApiError, registerErrorHandlers } from './http/errors.js';
 import { loggerOptions } from './http/log.js';
 import { registerOperationRoutes } from './operations/routes.js';
 import { registerProjectRoutes } from './projects/routes.js';
+import { TaskPullRequests } from './pulls/service.js';
+import { TaskWorkStore } from './pulls/store.js';
 import { SessionHub } from './sessions/hub.js';
 import { registerSessionRoutes } from './sessions/routes.js';
 import { reconnectAccess, registerSetupRoutes } from './setup/routes.js';
@@ -34,8 +36,17 @@ import { registerWorkerRoutes } from './workers/routes.js';
 export type { ApiOptions, AuthOptions } from './config.js';
 
 export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
-  const { dbPath, workerToken, allowedOrigin, now, logger, logStream, auth, sessionRecheckMs } =
-    validateOptions(options);
+  const {
+    dbPath,
+    workerToken,
+    allowedOrigin,
+    now,
+    logger,
+    logStream,
+    auth,
+    sessionRecheckMs,
+    pullTimers,
+  } = validateOptions(options);
   const database = openDatabase(dbPath, now);
   const context = { db: database.db, now };
   const registry = new WorkerRegistry(context);
@@ -108,9 +119,26 @@ export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
       done();
     });
     const projectGithub = appFile && github ? { appFile, client: github } : undefined;
-    const broker = new CredentialBroker({ context, log: app.log, github: projectGithub });
-    // Revokes held credentials, best-effort; each revocation is bounded by the GitHub timeout.
+    const taskWork = new TaskWorkStore(context);
+    const broker = new CredentialBroker({
+      context,
+      log: app.log,
+      github: projectGithub,
+      pushes: taskWork,
+    });
+    const pulls = new TaskPullRequests({
+      context,
+      store: taskWork,
+      registry,
+      broker,
+      log: app.log,
+      github: projectGithub,
+      timers: pullTimers,
+    });
+    // Stops the tick, then revokes held credentials, best-effort; each revocation is bounded by
+    // the GitHub timeout.
     app.addHook('onClose', async () => {
+      pulls.close();
       await broker.close();
     });
     // Removing a member closes their open Board session sockets at once.
@@ -154,7 +182,8 @@ export async function buildApp(options: ApiOptions): Promise<FastifyInstance> {
       allowedOrigin,
       appFile ? authSessions : undefined,
     );
-    registerGateway(app, context, registry, workerToken, sessions, broker);
+    registerGateway(app, context, registry, workerToken, sessions, broker, pulls);
+    pulls.start();
     // Fastify owns the error handlers; round-trip every expected HTTP error via the shared shape.
     app.addHook('preSerialization', (request, reply, payload, done) => {
       if (reply.statusCode >= 400) {
