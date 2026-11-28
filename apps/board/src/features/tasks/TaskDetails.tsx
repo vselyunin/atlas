@@ -13,6 +13,7 @@ import type {
 } from '@atlas/contracts';
 import { Dialog } from '../../components/ui/dialog';
 import { request, errorMessage } from '../../lib/api';
+import { mayEnterDone } from '../board/doneByMerge';
 import { PullRequestNote } from '../sessions/PullRequestNote';
 import { TaskSession } from '../sessions/TaskSession';
 import type { SessionMessage } from '../sessions/useTaskSession';
@@ -86,7 +87,7 @@ export function TaskDetails({
           onChange={(e) => onMove(task, TaskStatusSchema.parse(e.target.value), null)}
         >
           {TaskStatusSchema.options
-            .filter((status) => !(doneByMerge && status === 'done' && task.status !== 'done'))
+            .filter((status) => !(doneByMerge && status === 'done' && !mayEnterDone(task, summary)))
             .map((status) => (
               <option key={status} value={status}>
                 {TASK_STATUS_LABELS[status]}

@@ -17,6 +17,7 @@ import { TaskStatusSchema, TASK_STATUS_LABELS } from '@atlas/contracts';
 import type { SessionSummary, Task, TaskStatus, Worker } from '@atlas/contracts';
 import { label } from '../tasks/TaskFields';
 import { StatusDot, statusDescription } from '../sessions/status';
+import { mayEnterDone } from './doneByMerge';
 import { isSamePosition, orderedTasks, targetAtPointer } from './dropTarget';
 import type { DropTarget } from './dropTarget';
 
@@ -153,7 +154,7 @@ function TaskColumn({
   activeId,
   onCreate,
   disabled,
-  doneByMerge,
+  doneClosed,
   ...cardProps
 }: {
   status: TaskStatus;
@@ -162,13 +163,12 @@ function TaskColumn({
   activeId: string | null;
   onCreate: (status: 'backlog' | 'todo') => void;
   disabled: boolean;
-  doneByMerge: boolean;
+  // Done does not take the card being moved.
+  doneClosed: boolean;
 } & Omit<CardProps, 'task' | 'keyboardActive' | 'disabled'> & { keyboardId: string | null }) {
   const { setNodeRef, isOver } = useDroppable({
     id: `column:${status}`,
-    // Only a merge puts a card in Done, but a card already there may be reordered.
-    disabled:
-      disabled || (doneByMerge && status === 'done' && !tasks.some((task) => task.id === activeId)),
+    disabled: disabled || (doneClosed && status === 'done'),
   });
   const destination = target?.status === status ? target : null;
   const empty = !tasks.some((task) => task.id !== activeId);
@@ -238,7 +238,10 @@ export function BoardDnd({
   onMove: (task: Task, status: TaskStatus, before: string | null) => void;
   disabled: boolean;
   sessions?: Sessions;
-  /** Only a merged pull request moves a card to Done, so no move into Done is offered. */
+  /**
+   * Only a merged pull request moves a card to Done, so no move into Done is offered, except for a
+   * card whose pull request was merged.
+   */
   doneByMerge?: boolean;
 }) {
   const board = useRef<HTMLDivElement>(null);
@@ -278,6 +281,7 @@ export function BoardDnd({
     }
   }, [keyboardId, target]);
   const activeTask = tasks.find((task) => task.id === activeId);
+  const entersDone = (task: Task) => !doneByMerge || mayEnterDone(task, sessions?.get(task.id));
   const collisionDetection: CollisionDetection = (args) => {
     pointer.current = args.pointerCoordinates;
     return pointerWithin(args);
@@ -359,7 +363,7 @@ export function BoardDnd({
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const statuses = TaskStatusSchema.options;
       const next = statuses[statuses.indexOf(status) + (event.key === 'ArrowRight' ? 1 : -1)];
-      if (!next || (next === 'done' && doneByMerge && task.status !== 'done')) return;
+      if (!next || (next === 'done' && !entersDone(task))) return;
       status = next;
     } else index += event.key === 'ArrowDown' ? 1 : -1;
     const nextTasks = orderedTasks(tasks, status, task.id);
@@ -404,7 +408,7 @@ export function BoardDnd({
               onOpen={onOpen}
               onCreate={onCreate}
               disabled={disabled}
-              doneByMerge={doneByMerge}
+              doneClosed={doneByMerge && (!activeTask || !entersDone(activeTask))}
               target={target}
               activeId={activeId}
               keyboardId={keyboardId}
