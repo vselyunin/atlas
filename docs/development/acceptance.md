@@ -353,6 +353,30 @@ unknown `/api/v1` path answers "sign in" instead of "not found" with sign-in on,
 that becomes unreadable while the API runs gives an unexplained error. The fix to the create
 dialog's refusal message was also self-reviewed only.
 
+The task pull request work (the Worker reporting and pushing a task branch, the API opening and
+following pull requests, the lock and the Board) was split into nine tasks, each implemented by
+one agent and reviewed by a separate reviewer agent, followed by an independent whole-branch
+review, one round of fixes and a scoped independent re-review of that round. The last commit
+(pushing a commit reported during a refused push at once) fixed a regression that re-review
+found and was self-reviewed only. Checked on 2026-11-28 on the final commit: lint, format,
+typecheck and build pass; contracts 9 test files, Worker 30 and API 36 pass; the Board passed
+23 of 25 files in the full run, and the two that did not start ("Timeout waiting for worker to
+respond", the known startup failure on this checkout's Windows drive) pass when run alone; the
+integration tests (5 files, with the end-to-end run from a commit to a merged pull request
+against local stand-ins) and the Docker tests (3 files) pass when the copies under `.claude`
+are excluded. In a browser, with sign-in off and no Worker, a card in an unlinked project was
+still moved to Done by keyboard. Not checked: the pull request states and the lock in a
+browser, and the whole flow against github.com, including whether GitHub accepts opening a
+pull request with the App's token and whether its "already exists" answer has the expected
+text. Open: after the task branch is deleted on GitHub, later pushes for that task fail as
+"someone else pushed" until the project is relinked, because the fix needs a change to
+`apps/api/tests/push-flow.test.ts` line 271 that the user has not approved; the test "never
+touches the project state" in the same file checks a value a later step can overwrite, which
+is unlikely to fail but possible; a report whose commit cannot be read clears a stored push
+failure; and a merged card that was moved out of Done and then got new unmerged commits can be
+moved back to Done by hand until its next pull request opens. With the agent sandbox off, or a
+Worker outside its container, a task agent can read the push token.
+
 Earlier work was reviewed by the
 implementing agent only; an independent agent review of it was attempted but unavailable
 because the service usage limit was reached.
@@ -372,6 +396,8 @@ The user explicitly approved these changes to existing tests and test helpers:
   create with `githubRepositoryId` while sign-in is off, after the behavior changed.
 - Commit message check: no limit on the length of body lines, because two earlier commits on
   the branch exceed it and past commit messages are not reworded.
+- `apps/worker/tests/clone-connection.test.ts`: add `'repository.push'` to the expected
+  capabilities, after the Worker gained that capability.
 
 Other tests were added as new files. Mandatory TDD is not enabled. The root and
 per-app instructions preserve the requirement to ask before changing tests.
