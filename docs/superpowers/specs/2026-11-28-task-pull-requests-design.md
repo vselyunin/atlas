@@ -252,6 +252,25 @@ the builder names them. The Board must show a card that Atlas moved to Done
 without a reload; if the existing polls do not refetch tasks, the builder adds
 that.
 
+### Corrections found while planning
+
+The [plan](../plans/2026-11-28-task-pull-requests.md) found that parts of the
+above do not match the code. Where they differ, this section wins.
+
+- The existing Worker does run `git rev-parse` in a task folder in two places
+  (`worktree.ts`). They are left as they are; the new code runs none.
+- Git has no option that cancels an address rewrite in a repository's config.
+  So the push does not run in the project checkout: it runs from a private,
+  empty Git folder in the Worker's state directory that borrows the checkout's
+  objects. The checkout's config and hooks are never read.
+- The push is its own pair of messages, not a repository command: a command
+  result cannot carry the pushed commit and is journalled and replayed.
+- `ahead` is counted against the default branch a clone recorded
+  (`origin/HEAD`); a project that was created locally and linked later has
+  none, and falls back to the checkout's HEAD.
+- Old worktrees with a short key are neither reported nor pushed.
+- No route deletes a task, so nothing is built for that lock rule.
+
 ## Contracts and compatibility
 
 - New capability `repository.push`, which adds a fifth accepted capability
