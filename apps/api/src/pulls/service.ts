@@ -324,7 +324,11 @@ export class TaskPullRequests {
     } else if (payload.code === 'head_moved') {
       // Not shown as a failure: the next report carries the new commit and is pushed at once. Until
       // it comes, the push waits as after a failure instead of going out again on every tick.
-      store.upsert(row.taskId, row.repositoryId, { ...NO_PENDING, ...this.pushWait(row) });
+      // A newer commit reported while the push was pending goes out at once, also past an
+      // earlier `head_moved` wait; a stored failure keeps its own back-off.
+      const newer = row.reportedHead !== row.pendingHead && wantsPush(row);
+      const wait = newer ? (row.errorCode === null ? NO_ERROR : {}) : this.pushWait(row);
+      store.upsert(row.taskId, row.repositoryId, { ...NO_PENDING, ...wait });
     } else {
       this.options.log.info(
         { taskId: row.taskId, commandId, code: payload.code },

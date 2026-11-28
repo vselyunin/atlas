@@ -87,6 +87,41 @@ describe('a push whose branch moved', { timeout: 30_000 }, () => {
   });
 });
 
+describe('a commit reported while a refused push was pending', { timeout: 30_000 }, () => {
+  it('is pushed at once when the push answers head_moved', async () => {
+    fake = await connectPushWorker(api.app);
+    const { task } = await linkedTask(api, fake);
+    endSession(fake, task, await startSession(fake, task));
+    reportWork(fake, task.id, commit('a'));
+    const first = await nextPush(fake);
+    reportWork(fake, task.id, commit('b'), 2);
+    await handled(fake);
+    pushResult(fake, first.commandId, { status: 'failed', code: 'head_moved' });
+
+    const next = await nextPush(fake);
+    expect(next.payload.expectedHead).toBe(commit('b'));
+    expect(workRow(api, task.id)).toMatchObject({ errorCode: null, nextAttemptAt: null });
+  });
+
+  it('is pushed at once also after an earlier head_moved wait', async () => {
+    fake = await connectPushWorker(api.app);
+    const { task } = await linkedTask(api, fake);
+    endSession(fake, task, await startSession(fake, task));
+    reportWork(fake, task.id, commit('a'));
+    pushResult(fake, (await nextPush(fake)).commandId, { status: 'failed', code: 'head_moved' });
+    await handled(fake);
+    api.advance(PUSH_BACKOFF_MS[0] ?? 0);
+    api.tick();
+    const retry = await nextPush(fake);
+    reportWork(fake, task.id, commit('b'), 2);
+    await handled(fake);
+    pushResult(fake, retry.commandId, { status: 'failed', code: 'head_moved' });
+
+    const next = await nextPush(fake);
+    expect(next.payload.expectedHead).toBe(commit('b'));
+  });
+});
+
 describe('a report that wants no push after a failed one', { timeout: 30_000 }, () => {
   it('clears the failure when the branch has nothing ahead', async () => {
     fake = await connectPushWorker(api.app);
