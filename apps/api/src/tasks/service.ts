@@ -104,6 +104,23 @@ export function patchTask(
   );
 }
 
+// A move by Atlas after the task's pull request was merged: to the end of Done, with no revision
+// check and no lock. Null when the task is gone or already in Done.
+export function moveTaskToDone(context: ApiContext, taskId: string): Task | null {
+  return context.db.transaction(
+    (tx) => {
+      const task = tx.select(taskFields).from(tasks).where(eq(tasks.id, taskId)).get();
+      if (!task || task.status === 'done') return null;
+      const now = context.now();
+      const position = readColumn(tx, task.projectId, task.versionId, 'done').length;
+      const moved = updateTask(tx, task, { status: 'done', position }, now);
+      compactColumn(tx, readColumn(tx, task.projectId, task.versionId, task.status), now);
+      return moved;
+    },
+    { behavior: 'immediate' },
+  );
+}
+
 // Returns the moved task with the column it left, so callers can react to a change of column.
 export function moveTask(
   context: ApiContext,

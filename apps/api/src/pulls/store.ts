@@ -37,6 +37,15 @@ export class TaskWorkStore {
       .get();
   }
 
+  // Every row with a push pending, in any project.
+  pending(): TaskWorkRow[] {
+    return this.context.db
+      .select()
+      .from(taskWork)
+      .where(isNotNull(taskWork.pendingCommandId))
+      .all();
+  }
+
   pendingInProject(projectId: string): TaskWorkRow[] {
     return this.context.db
       .select(rowFields)

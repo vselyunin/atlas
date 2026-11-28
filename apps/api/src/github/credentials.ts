@@ -322,6 +322,11 @@ export class CredentialBroker {
     if (row.pendingDeadline === null || this.now() > Date.parse(row.pendingDeadline)) {
       throw refusal('command_finished', 'The command has finished');
     }
+    // The project was linked to another repository after the push was sent: no token for the new
+    // one.
+    if (link && link.repositoryId !== row.repositoryId) {
+      throw refusal('repository_not_accessible', 'The project is linked to another repository');
+    }
     return { link, rights: PUSH_RIGHTS };
   }
 

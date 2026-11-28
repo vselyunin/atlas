@@ -1,27 +1,71 @@
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL_VERSION, REPOSITORY_PUSH_CAPABILITY, taskBranchName } from '@atlas/contracts';
-import type { RepositoryPushResult, SessionWork, TaskWorkErrorCode } from '@atlas/contracts';
-import { eq, isNotNull } from 'drizzle-orm';
+import type { RepositoryPushResult, SessionWork, Task, TaskWorkErrorCode } from '@atlas/contracts';
+import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { ApiContext } from '../db/client.js';
-import { projects, taskWork, tasks, workers } from '../db/schema.js';
+import { projects, tasks, workers } from '../db/schema.js';
 import type { AppFile } from '../github/app-file.js';
-import type { GitHubClient } from '../github/client.js';
+import { GitHubError } from '../github/client.js';
+import type { GitHubClient, PullRequest } from '../github/client.js';
 import type { CredentialBroker } from '../github/credentials.js';
 import { storedLink } from '../github/links.js';
 import type { StoredLink } from '../github/links.js';
+import { moveTaskToDone } from '../tasks/service.js';
 import type { WorkerRegistry } from '../workers/registry.js';
 import type { TaskWorkRow, TaskWorkStore } from './store.js';
 
 export type PullTimers = { every(callback: () => void, ms: number): { clear(): void } };
 
-// One tick does retries and lost pushes (and, later, the pull request step and the merge poll).
+// One tick does retries, lost pushes, the pull request steps still due and the merge poll.
 export const PULL_TICK_MS = 60_000;
 // A push without a result after this long is treated as lost. The Worker's Git limit is 5 minutes
 // and the broker holds a push token for 6 (PUSH_HOLD_MS in github/credentials.ts).
 export const PUSH_DEADLINE_MS = 7 * 60_000;
-// The wait after the 1st, 2nd, ... consecutive failure; the last value repeats.
+// The wait after the 1st, 2nd, ... consecutive failure of the push or of the pull request step;
+// the last value repeats.
 export const PUSH_BACKOFF_MS = [60_000, 120_000, 300_000, 900_000, 1_800_000];
+// Poll rounds in a row in which an open pull request cannot be reached before it is `unreachable`.
+export const UNREACHABLE_ROUNDS = 5;
+// The part of the task description a pull request body carries.
+export const DESCRIPTION_LIMIT = 60_000;
+const TITLE_LIMIT = 256;
+
+// The error codes of the pull request step; every other code is the push's (R7).
+const PULL_REQUEST_ERRORS: ReadonlySet<TaskWorkErrorCode> = new Set<TaskWorkErrorCode>([
+  'github_unavailable',
+  'repository_not_accessible',
+  'no_base_branch',
+  'pull_request_rejected',
+]);
+
+// Which step failed with this code.
+export function errorStage(code: TaskWorkErrorCode | null): 'push' | 'pull_request' | null {
+  if (code === null) return null;
+  return PULL_REQUEST_ERRORS.has(code) ? 'pull_request' : 'push';
+}
+
+// The pull request's title and body, from the task row only (decision 8).
+export function pullRequestText(task: Pick<Task, 'id' | 'title' | 'description'>): {
+  title: string;
+  body: string;
+} {
+  const title = cut(task.title, TITLE_LIMIT);
+  const signature = `Opened by Atlas for task ${task.id}.`;
+  if (task.description === '') return { title, body: signature };
+  const description =
+    task.description.length > DESCRIPTION_LIMIT
+      ? `${cut(task.description, DESCRIPTION_LIMIT)}\n\n(Atlas cut this description.)`
+      : task.description;
+  return { title, body: `${description}\n\n${signature}` };
+}
+
+// The first `limit` UTF-16 units, without a lone half of a surrogate pair at the end.
+function cut(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const end = text.charCodeAt(limit - 1);
+  return text.slice(0, end >= 0xd800 && end <= 0xdbff ? limit - 1 : limit);
+}
 
 const realTimers: PullTimers = {
   every(callback, ms) {
@@ -37,9 +81,11 @@ export type TaskPullRequestsOptions = {
   registry: WorkerRegistry;
   broker: CredentialBroker;
   log: FastifyBaseLogger;
-  // Used by the pull request step.
+  // Used by the pull request step and the merge poll; absent while sign-in is off.
   github?: { appFile: AppFile; client: GitHubClient };
   timers?: PullTimers;
+  // Called after the pull request step or the merge poll changed a task's row (R6).
+  onChange?: (taskId: string) => void;
 };
 
 export type EnabledProject = { link: StoredLink; workerId: string; relativePath: string };
@@ -72,13 +118,38 @@ const NO_PENDING = {
   pendingDeadline: null,
 } satisfies Partial<TaskWorkRow>;
 
+const NO_ERROR = {
+  failures: 0,
+  nextAttemptAt: null,
+  errorCode: null,
+  errorAt: null,
+} satisfies Partial<TaskWorkRow>;
+
+// A failed pull request step, with the code it stores.
+class StepError extends Error {
+  constructor(readonly code: TaskWorkErrorCode) {
+    super(code);
+  }
+}
+
+type GitHubAccess = NonNullable<TaskPullRequestsOptions['github']>;
+type Outcome = { pull: PullRequest } | { code: TaskWorkErrorCode };
+
 // Pushes the work each task reports, one push at a time per project, and retries failed and lost
-// pushes on a timer. The push itself runs on the Worker; this class keeps the `task_work` rows and
-// never touches the project's state or its operations.
+// pushes on a timer. After each successful push it opens or adopts the task's pull request with
+// the API's own token, and the timer polls open pull requests for a merge. The push itself runs on
+// the Worker; this class keeps the `task_work` rows and never touches the project's state or its
+// operations. The only task change it makes is the move of a merged task into Done.
 export class TaskPullRequests {
   private readonly timers: PullTimers;
   private timer: { clear(): void } | undefined;
   private closed = false;
+  // Pull request steps in flight, one per task, and the tasks asked for again meanwhile.
+  private readonly steps = new Map<string, Promise<void>>();
+  private readonly again = new Set<string>();
+  // The merge poll round running, and at most one waiting behind it.
+  private round: Promise<void> | undefined;
+  private queuedRound: Promise<void> | undefined;
 
   constructor(private readonly options: TaskPullRequestsOptions) {
     this.timers = options.timers ?? realTimers;
@@ -134,12 +205,10 @@ export class TaskPullRequests {
       store.upsert(row.taskId, row.repositoryId, {
         ...NO_PENDING,
         pushedHead: payload.head,
-        failures: 0,
-        nextAttemptAt: null,
-        errorCode: null,
-        errorAt: null,
+        ...NO_ERROR,
         lostHead: null,
       });
+      this.requestPullRequest(row.taskId);
     } else if (payload.code === 'head_moved') {
       // Not a failure: the next report carries the new commit.
       store.upsert(row.taskId, row.repositoryId, NO_PENDING);
@@ -157,14 +226,13 @@ export class TaskPullRequests {
     if (projectId !== null) this.startNextIn(projectId);
   }
 
-  // Clears pushes past their deadline, then starts the pushes that are due, one per project.
-  // The push part runs before anything is awaited.
+  // Clears pushes past their deadline, then starts the pushes that are due, one per project, and
+  // the pull request steps still due. The push part runs before anything is awaited. The returned
+  // promise settles when this tick's merge poll round has run.
   tick(): Promise<void> {
     if (this.closed) return Promise.resolve();
     const now = this.now();
-    const { db } = this.options.context;
-    const pending = db.select().from(taskWork).where(isNotNull(taskWork.pendingCommandId)).all();
-    for (const row of pending) {
+    for (const row of this.options.store.pending()) {
       if (row.pendingDeadline !== null && Date.parse(row.pendingDeadline) > now) continue;
       if (row.pendingCommandId) void this.options.broker.release(row.pendingCommandId);
       this.options.store.upsert(row.taskId, row.repositoryId, {
@@ -187,7 +255,10 @@ export class TaskPullRequests {
       const current = this.current(row.taskId, enabled.link.repositoryId) ?? row;
       if (this.startIfDue(current, projectId, enabled)) busy.add(projectId);
     }
-    return Promise.resolve();
+    for (const row of this.options.store.needingWork()) {
+      if (needsPullRequest(row)) this.requestPullRequest(row.taskId);
+    }
+    return this.poll();
   }
 
   start(): void {
@@ -222,7 +293,7 @@ export class TaskPullRequests {
   // is pending in the project.
   private startIfDue(row: TaskWorkRow, projectId: string, enabled: EnabledProject): boolean {
     if (!wantsPush(row) || row.pendingCommandId !== null || row.reportedHead === null) return false;
-    if (row.nextAttemptAt !== null && Date.parse(row.nextAttemptAt) > this.now()) return false;
+    if (!this.due(row, 'push')) return false;
     const { registry, broker, store } = this.options;
     const socket = registry.socketOf(enabled.workerId);
     if (!socket || !registry.isOnline(enabled.workerId)) return false;
@@ -262,16 +333,303 @@ export class TaskPullRequests {
     return false;
   }
 
-  // The columns a failed push writes: the code, its time and the back-off.
+  // The columns a failed push or pull request step writes: the code, its time and the back-off.
+  // Failures are counted in a row per step: a failure of the other step starts the count again.
   private failure(row: TaskWorkRow, code: TaskWorkErrorCode): Partial<TaskWorkRow> {
     const now = this.now();
-    const wait = PUSH_BACKOFF_MS[Math.min(row.failures, PUSH_BACKOFF_MS.length - 1)] ?? 0;
+    const failures = errorStage(row.errorCode) === errorStage(code) ? row.failures : 0;
+    const wait = PUSH_BACKOFF_MS[Math.min(failures, PUSH_BACKOFF_MS.length - 1)] ?? 0;
     return {
       errorCode: code,
       errorAt: new Date(now).toISOString(),
-      failures: row.failures + 1,
+      failures: failures + 1,
       nextAttemptAt: new Date(now + wait).toISOString(),
     };
+  }
+
+  // Whether the step may run now: only a failure of the same step holds it back.
+  private due(row: TaskWorkRow, stage: 'push' | 'pull_request'): boolean {
+    if (row.nextAttemptAt === null || errorStage(row.errorCode) !== stage) return true;
+    return Date.parse(row.nextAttemptAt) <= this.now();
+  }
+
+  // Runs the pull request step for the task, unless one is already running for it; then that one
+  // runs once more when it ends.
+  private requestPullRequest(taskId: string): void {
+    if (this.closed || !this.options.github) return;
+    if (this.steps.has(taskId)) {
+      this.again.add(taskId);
+      return;
+    }
+    const run = async () => {
+      do {
+        this.again.delete(taskId);
+        await this.pullRequestStep(taskId);
+      } while (this.again.has(taskId) && !this.closed);
+    };
+    this.steps.set(
+      taskId,
+      run()
+        .catch(() => this.unexpected())
+        .finally(() => this.steps.delete(taskId)),
+    );
+  }
+
+  // Opens or adopts the pull request for the task's pushed commit. Nothing from the agent is
+  // sent: the text comes from the task row.
+  private async pullRequestStep(taskId: string): Promise<void> {
+    const { github } = this.options;
+    if (this.closed || !github) return;
+    const projectId = this.projectOf(taskId);
+    if (projectId === null) return;
+    const enabled = this.enabledFor(projectId);
+    if (!enabled) return;
+    const row = this.current(taskId, enabled.link.repositoryId);
+    if (!row || !needsPullRequest(row) || !this.due(row, 'pull_request')) return;
+    const task = this.options.context.db
+      .select({ id: tasks.id, title: tasks.title, description: tasks.description })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .get();
+    if (!task) return;
+
+    let outcome: Outcome;
+    try {
+      outcome = await this.openOrAdopt(github, enabled.link, task, row.prNumber);
+    } catch (error) {
+      outcome = { code: this.stepCode(error) };
+    }
+    if (this.closed) return;
+    const { store } = this.options;
+    const latest = store.get(taskId);
+    // Relinked meanwhile: the row was reset and this result is for the old repository.
+    if (!latest || latest.repositoryId !== row.repositoryId) return;
+    if ('pull' in outcome) {
+      store.upsert(taskId, latest.repositoryId, {
+        prNumber: outcome.pull.number,
+        prUrl: outcome.pull.url,
+        prState: 'open',
+        prHead: row.pushedHead,
+        unreachableRounds: 0,
+        // A push failure written meanwhile stays.
+        ...(errorStage(latest.errorCode) === 'push' ? {} : NO_ERROR),
+      });
+    } else {
+      this.options.log.info({ taskId, code: outcome.code }, 'A task pull request step failed');
+      store.upsert(taskId, latest.repositoryId, this.failure(latest, outcome.code));
+    }
+    this.changed(taskId);
+  }
+
+  // Reads the row's pull request, if any; when there is none, or it is closed or merged, opens
+  // one, or adopts the open one GitHub names for the branch.
+  private openOrAdopt(
+    github: GitHubAccess,
+    link: StoredLink,
+    task: Pick<Task, 'id' | 'title' | 'description'>,
+    prNumber: number | null,
+  ): Promise<Outcome> {
+    return this.withToken(github, link.repositoryId, 'write', async (token, fullName) => {
+      const { client } = github;
+      if (prNumber !== null) {
+        const known = await client.getPullRequest(token, fullName, prNumber);
+        if (known?.state === 'open') return { pull: known };
+      }
+      const head = taskBranchName(task.id);
+      const created = await client.createPullRequest(token, fullName, {
+        ...pullRequestText(task),
+        head,
+        base: link.defaultBranch,
+      });
+      if ('created' in created) return { pull: created.created };
+      if ('exists' in created) {
+        const found = await client.findOpenPullRequest(token, fullName, head);
+        return found ? { pull: found } : { code: 'pull_request_rejected' };
+      }
+      return { code: created.invalid === 'base' ? 'no_base_branch' : 'pull_request_rejected' };
+    });
+  }
+
+  // Runs `use` with an installation token limited to the repository and to Pull requests at the
+  // given level, and the repository's current name. The token is revoked afterwards.
+  private async withToken<T>(
+    github: GitHubAccess,
+    repositoryId: number,
+    level: 'read' | 'write',
+    use: (token: string, fullName: string) => Promise<T>,
+  ): Promise<T> {
+    let secrets: ReturnType<AppFile['read']>;
+    try {
+      secrets = github.appFile.read();
+    } catch {
+      throw new StepError('github_unavailable');
+    }
+    if (!secrets) throw new StepError('github_unavailable');
+    const found = await github.client.getRepositoryById(secrets, repositoryId);
+    if (!found) throw new StepError('repository_not_accessible');
+    const minted = await github.client.mintToken(secrets, {
+      installationId: found.installationId,
+      repositoryId,
+      permissions: { pull_requests: level },
+    });
+    try {
+      return await use(minted.token, found.repository.fullName);
+    } finally {
+      // revokeToken never throws; a token it cannot revoke expires within an hour.
+      if (!(await github.client.revokeToken(minted.token))) {
+        this.options.log.warn('GitHub did not confirm a pull request token revocation');
+      }
+    }
+  }
+
+  // The stored code for a failed pull request step.
+  private stepCode(error: unknown): TaskWorkErrorCode {
+    if (error instanceof StepError) return error.code;
+    if (error instanceof GitHubError) {
+      return cannotReach(error) ? 'repository_not_accessible' : 'github_unavailable';
+    }
+    this.unexpected();
+    return 'github_unavailable';
+  }
+
+  // Runs a merge poll round now, or once after the running one; a tick while one is already
+  // waiting adds none.
+  private poll(): Promise<void> {
+    if (!this.options.github) return Promise.resolve();
+    if (this.queuedRound) return this.queuedRound;
+    if (!this.round) {
+      this.round = this.pollRound().finally(() => (this.round = undefined));
+      return this.round;
+    }
+    this.queuedRound = this.round.then(() => {
+      this.queuedRound = undefined;
+      return this.poll();
+    });
+    return this.queuedRound;
+  }
+
+  // Reads every open pull request once, with one Pull requests read token per repository.
+  private async pollRound(): Promise<void> {
+    const { github } = this.options;
+    if (this.closed || !github) return;
+    try {
+      const byRepository = new Map<number, TaskWorkRow[]>();
+      for (const row of this.options.store.openPullRequests()) {
+        const projectId = this.projectOf(row.taskId);
+        const link = projectId === null ? null : storedLink(this.options.context.db, projectId);
+        if (!link) continue;
+        if (link.repositoryId !== row.repositoryId) {
+          this.current(row.taskId, link.repositoryId);
+          this.changed(row.taskId);
+          continue;
+        }
+        const rows = byRepository.get(row.repositoryId) ?? [];
+        rows.push(row);
+        byRepository.set(row.repositoryId, rows);
+      }
+      for (const [repositoryId, rows] of byRepository) {
+        if (this.closed) return;
+        await this.pollRepository(github, repositoryId, rows);
+      }
+    } catch {
+      if (!this.closed) this.unexpected();
+    }
+  }
+
+  private async pollRepository(github: GitHubAccess, repositoryId: number, rows: TaskWorkRow[]) {
+    try {
+      await this.withToken(github, repositoryId, 'read', async (token, fullName) => {
+        for (const row of rows) {
+          if (this.closed) return;
+          if (row.prNumber === null) continue;
+          let pull: PullRequest | null;
+          try {
+            pull = await github.client.getPullRequest(token, fullName, row.prNumber);
+          } catch (error) {
+            this.pollFailed(row, error);
+            continue;
+          }
+          if (pull) this.seen(row, pull);
+          else this.unreachable(row);
+        }
+      });
+    } catch (error) {
+      for (const row of rows) this.pollFailed(row, error);
+    }
+  }
+
+  // Not found, unauthorised or not accessible counts as a round without reaching it; any other
+  // error is logged and the next round tries again.
+  private pollFailed(row: TaskWorkRow, error: unknown) {
+    if (this.closed) return;
+    if (
+      (error instanceof StepError && error.code === 'repository_not_accessible') ||
+      (error instanceof GitHubError && cannotReach(error))
+    ) {
+      this.unreachable(row);
+      return;
+    }
+    if (!(error instanceof GitHubError) && !(error instanceof StepError)) {
+      this.unexpected();
+      return;
+    }
+    // The error itself is not logged: only its code.
+    this.options.log.info(
+      { taskId: row.taskId, code: error.code },
+      'A task pull request could not be read',
+    );
+  }
+
+  // The row as it is now, if it still names the open pull request that was read.
+  private stillOpen(row: TaskWorkRow): TaskWorkRow | null {
+    if (this.closed) return null;
+    const latest = this.options.store.get(row.taskId);
+    if (
+      !latest ||
+      latest.repositoryId !== row.repositoryId ||
+      latest.prNumber !== row.prNumber ||
+      latest.prState !== 'open'
+    ) {
+      return null;
+    }
+    return latest;
+  }
+
+  private seen(row: TaskWorkRow, pull: PullRequest) {
+    const latest = this.stillOpen(row);
+    if (!latest) return;
+    const { store } = this.options;
+    if (pull.merged) {
+      store.upsert(row.taskId, latest.repositoryId, { prState: 'merged', unreachableRounds: 0 });
+      moveTaskToDone(this.options.context, row.taskId);
+    } else if (pull.state === 'closed') {
+      store.upsert(row.taskId, latest.repositoryId, { prState: 'closed', unreachableRounds: 0 });
+    } else if (latest.unreachableRounds !== 0) {
+      store.upsert(row.taskId, latest.repositoryId, { unreachableRounds: 0 });
+    } else {
+      return;
+    }
+    this.changed(row.taskId);
+  }
+
+  private unreachable(row: TaskWorkRow) {
+    const latest = this.stillOpen(row);
+    if (!latest) return;
+    const rounds = latest.unreachableRounds + 1;
+    this.options.store.upsert(row.taskId, latest.repositoryId, {
+      unreachableRounds: rounds,
+      ...(rounds >= UNREACHABLE_ROUNDS ? { prState: 'unreachable' as const } : {}),
+    });
+    this.changed(row.taskId);
+  }
+
+  private changed(taskId: string) {
+    this.options.onChange?.(taskId);
+  }
+
+  private unexpected() {
+    // The error is not logged: it might quote a response.
+    this.options.log.error('Unexpected task pull request error');
   }
 
   // The task's row, reset first when the project was linked to another repository since.
@@ -300,4 +658,15 @@ export class TaskPullRequests {
 // step are not pushed).
 function wantsPush(row: TaskWorkRow): boolean {
   return row.reportedHead !== null && row.reportedHead !== row.pushedHead && row.reportedAhead > 0;
+}
+
+// A pushed commit the pull request step has not yet succeeded for.
+function needsPullRequest(row: TaskWorkRow): boolean {
+  return row.pushedHead !== null && row.pushedHead !== row.prHead;
+}
+
+// GitHub says the repository or the pull request cannot be reached with the App: not found, no
+// access or a token it refuses (a rate limit is not this).
+function cannotReach(error: GitHubError): boolean {
+  return error.code === 'not_found' || error.code === 'unauthorized';
 }
