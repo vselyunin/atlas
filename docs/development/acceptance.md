@@ -359,21 +359,32 @@ one agent and reviewed by a separate reviewer agent, followed by an independent 
 review, one round of fixes and a scoped independent re-review of that round. Two later code
 commits (pushing a commit reported during a refused push at once, and pushing without a lease
 after a refused one with no open pull request) were then read by a further independent
-reviewer, which ran no tests; the edits to this record are self-reviewed. Checked on 2026-11-28
-after the last code commit: lint, format, typecheck and build pass; contracts 9 test files,
-Worker 30 and API 37 pass; the Board passed 24 of 25 files in the full run, and the one that
-did not start ("Timeout waiting for worker to respond", the known startup failure on this
-checkout's Windows drive; a different file in each run) passes when run alone; the
-integration tests (5 files, with the end-to-end run from a commit to a merged pull request
-against local stand-ins) and the Docker tests (3 files) pass when the copies under `.claude`
-are excluded. In a browser, with sign-in off and no Worker, a card in an unlinked project was
+reviewer, which ran no tests. A second independent whole-branch review before merging found no
+critical problem and four others, fixed in two commits: with sign-in off a linked project no
+longer pushes or locks a card, an unreachable pull request is read again every minute, a failed
+pull request step no longer replaces a stored push failure, and the Board refetches tasks only
+when a pull request first shows merged. A scoped independent re-review of those two commits,
+which ran no tests, found all four addressed and nothing critical or important. The edits to
+this record are self-reviewed. Checked on 2026-11-28 after the last code commit: lint, format,
+typecheck and build pass; run per package, contracts 9 test files, Worker 30, API 40 and
+Board 26 pass. The full `pnpm check` run failed once in the Worker tests: two push tests
+exceeded the 5-second limit while a review ran beside them on this checkout's Windows drive,
+and both pass when the package is run alone. Earlier full runs failed in the same way on one or
+two Board files that did not start ("Timeout waiting for worker to respond", a different file
+in each run). The integration tests (5 files, with the end-to-end run from a commit to a merged
+pull request against local stand-ins) and the Docker tests (3 files) pass when the copies under
+`.claude` are excluded. In a browser, with sign-in off and no Worker, a card in an unlinked project was
 still moved to Done by keyboard. Not checked: the pull request states and the lock in a
 browser, and the whole flow against github.com, including whether GitHub accepts opening a
 pull request with the App's token and whether its "already exists" answer has the expected
 text. Open: the test "never touches the project state" in `apps/api/tests/push-flow.test.ts`
 checks a value a later step can overwrite, which is unlikely to fail but possible; a report whose commit cannot be read clears a stored push
 failure; and a merged card that was moved out of Done and then got new unmerged commits can be
-moved back to Done by hand until its next pull request opens. With the agent sandbox off, or a
+moved back to Done by hand until its next pull request opens; while a push failure is stored
+and the push is still wanted, a failing pull request step is tried again every minute with no
+growing wait; and the Board sentence "Pull request merged; the card is in Done" is also shown
+for a merged card that was moved out of Done, because two existing tests assert the wording.
+With the agent sandbox off, or a
 Worker outside its container, a task agent can read the push token.
 
 Earlier work was reviewed by the
