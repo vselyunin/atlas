@@ -54,15 +54,24 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
   // Exits the API could not be told about, sent in the next session.sync. Output produced while
   // disconnected is dropped.
   const missedExits: SessionExit['payload'][] = [];
-  const sessions = new SessionManager(config, (event) => {
-    // Also while the socket is closing but its close event has not arrived yet.
-    if (event.type === 'session.exit' && (!registered || socket?.readyState !== WebSocket.OPEN)) {
-      missedExits.push(event.payload);
-      if (missedExits.length > MAX_MISSED_EXITS) missedExits.shift();
-      return;
-    }
-    send({ ...envelope(), ...event });
-  });
+  const sessions = new SessionManager(
+    config,
+    (event) => {
+      // Also while the socket is closing but its close event has not arrived yet.
+      if (event.type === 'session.exit' && (!registered || socket?.readyState !== WebSocket.OPEN)) {
+        missedExits.push(event.payload);
+        if (missedExits.length > MAX_MISSED_EXITS) missedExits.shift();
+        return;
+      }
+      send({ ...envelope(), ...event });
+    },
+    {
+      // A report missed while disconnected is sent again for every task folder on connect.
+      onWork: (work) => {
+        if (registered) send({ ...envelope(), type: 'session.work', payload: work });
+      },
+    },
+  );
   const replay = () => {
     for (const entry of journal.entries()) {
       if (entry.outcome && !entry.acknowledged)
@@ -199,6 +208,7 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
             type: 'session.sync',
             payload: { sessions: sessions.snapshot(), exits: missedExits.splice(0) },
           });
+          void sessions.reportKnownWork();
           replay();
           console.log(`Worker ${config.name} connected`);
         } else if (message.type === 'command.dispatch') {

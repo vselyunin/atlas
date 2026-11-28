@@ -214,6 +214,10 @@ export function startObjectSync(root: string, worktree: Worktree, intervalMs: nu
   const timer = setInterval(() => void check(), intervalMs);
   timer.unref();
   return {
+    // Copies now and resolves when that copy is done. Never rejects: finish() reports failures.
+    sync(): Promise<void> {
+      return copy().then(() => undefined);
+    },
     // Stops watching and makes the last copy, giving up on it after the deadline.
     finish(deadlineMs = 60_000): Promise<string | null> {
       clearInterval(timer);
