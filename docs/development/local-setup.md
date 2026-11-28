@@ -179,7 +179,8 @@ sensitive: the private key can act as the App on every repository you installed 
 
 Set `ATLAS_AUTH=off` in `.env` or the environment and restart. The API then behaves as it did
 before sign-in existed: no sign-in, no setup, no GitHub features, and no session needed for any
-route. The Board shows a permanent notice that sign-in is off. Anyone who can reach the API can
+route. A project linked earlier keeps its link but pushes nothing, locks no card and lets any
+card be moved into Done by hand. The Board shows a permanent notice that sign-in is off. Anyone who can reach the API can
 use Atlas, so keep it on loopback. The App file, users and sessions are left as they are; set
 `ATLAS_AUTH=github` again to return to them. Automated tests and `scripts/e2e-server.mjs` run
 with sign-in off.
@@ -491,7 +492,9 @@ Ways out of a locked card:
 - With both, you need both: the card stays locked until the session is stopped and the pull
   request is merged or closed.
 - If GitHub can no longer show the pull request (it, the repository or the App's access is gone)
-  for five rounds in a row, Atlas treats it as unreachable and the card can leave Working.
+  for five rounds in a row, Atlas treats it as unreachable and the card can leave Working. Atlas
+  keeps reading it every minute: once GitHub shows it again, a merged one moves the card to Done,
+  a closed one is shown closed and an open one locks the card again.
 - Unlinking the project ends the lock for all its tasks. The project then no longer pushes or
   opens pull requests, and its pull requests are no longer polled, so a merge on GitHub no longer
   moves a card to Done.

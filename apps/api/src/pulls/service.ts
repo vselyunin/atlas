@@ -168,8 +168,10 @@ export class TaskPullRequests {
   }
 
   // The project's link and Worker when the project is local, ready, linked and its Worker has
-  // REPOSITORY_PUSH_CAPABILITY; otherwise null.
+  // REPOSITORY_PUSH_CAPABILITY; otherwise null. Always null while sign-in is off: without GitHub
+  // there are no pushes, no lock and no move into Done by a merge.
   enabledFor(projectId: string): EnabledProject | null {
+    if (!this.options.github) return null;
     const { db } = this.options.context;
     const project = db
       .select({ state: projects.state, repository: projects.repository })
@@ -558,6 +560,9 @@ export class TaskPullRequests {
       });
     } else {
       this.options.log.info({ taskId, code: outcome.code }, 'A task pull request step failed');
+      // A stored push failure stays while that push is still wanted: its code decides the next
+      // push's lease (`remote_changed`). The step runs again on the next tick.
+      if (errorStage(latest.errorCode) === 'push' && wantsPush(latest)) return;
       store.upsert(taskId, latest.repositoryId, this.failure(latest, outcome.code));
     }
     this.changed(taskId);
@@ -650,13 +655,14 @@ export class TaskPullRequests {
     return this.queuedRound;
   }
 
-  // Reads every open pull request once, with one Pull requests read token per repository.
+  // Reads every open and unreachable pull request once, with one Pull requests read token per
+  // repository.
   private async pollRound(): Promise<void> {
     const { github } = this.options;
     if (this.closed || !github) return;
     try {
       const byRepository = new Map<number, TaskWorkRow[]>();
-      for (const row of this.options.store.openPullRequests()) {
+      for (const row of this.options.store.polledPullRequests()) {
         const projectId = this.projectOf(row.taskId);
         const link = projectId === null ? null : storedLink(this.options.context.db, projectId);
         if (!link) continue;
@@ -722,23 +728,24 @@ export class TaskPullRequests {
     );
   }
 
-  // The row as it is now, if it still names the open pull request that was read.
-  private stillOpen(row: TaskWorkRow): TaskWorkRow | null {
+  // The row as it is now, if it still names the open or unreachable pull request that was read.
+  private stillPolled(row: TaskWorkRow): TaskWorkRow | null {
     if (this.closed) return null;
     const latest = this.options.store.get(row.taskId);
     if (
       !latest ||
       latest.repositoryId !== row.repositoryId ||
       latest.prNumber !== row.prNumber ||
-      latest.prState !== 'open'
+      (latest.prState !== 'open' && latest.prState !== 'unreachable')
     ) {
       return null;
     }
     return latest;
   }
 
+  // An unreachable pull request that GitHub answers for again takes the state GitHub reports.
   private seen(row: TaskWorkRow, pull: PullRequest) {
-    const latest = this.stillOpen(row);
+    const latest = this.stillPolled(row);
     if (!latest) return;
     const { store } = this.options;
     if (pull.merged) {
@@ -759,17 +766,18 @@ export class TaskPullRequests {
       }
     } else if (pull.state === 'closed') {
       store.upsert(row.taskId, latest.repositoryId, { prState: 'closed', unreachableRounds: 0 });
-    } else if (latest.unreachableRounds !== 0) {
-      store.upsert(row.taskId, latest.repositoryId, { unreachableRounds: 0 });
+    } else if (latest.prState === 'unreachable' || latest.unreachableRounds !== 0) {
+      store.upsert(row.taskId, latest.repositoryId, { prState: 'open', unreachableRounds: 0 });
     } else {
       return;
     }
     this.changed(row.taskId);
   }
 
+  // An unreachable pull request stays as it is until GitHub answers for it again.
   private unreachable(row: TaskWorkRow) {
-    const latest = this.stillOpen(row);
-    if (!latest) return;
+    const latest = this.stillPolled(row);
+    if (!latest || latest.prState === 'unreachable') return;
     const rounds = latest.unreachableRounds + 1;
     this.options.store.upsert(row.taskId, latest.repositoryId, {
       unreachableRounds: rounds,

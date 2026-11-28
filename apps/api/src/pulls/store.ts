@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { ApiContext } from '../db/client.js';
 import { taskWork, tasks } from '../db/schema.js';
 
@@ -57,6 +57,16 @@ export class TaskWorkStore {
 
   openPullRequests(): TaskWorkRow[] {
     return this.context.db.select().from(taskWork).where(eq(taskWork.prState, 'open')).all();
+  }
+
+  // The rows the merge poll reads: open pull requests, and unreachable ones, which GitHub may
+  // answer for again.
+  polledPullRequests(): TaskWorkRow[] {
+    return this.context.db
+      .select()
+      .from(taskWork)
+      .where(inArray(taskWork.prState, ['open', 'unreachable']))
+      .all();
   }
 
   // No pending push, and either a reported commit that is ahead and not yet pushed, or a pushed
