@@ -10,8 +10,9 @@ The green dot now means "the work is committed, pushed and has a pull request".
 
 This builds on
 [session start and status](2026-11-27-session-start-and-status-design.md). It
-applies only to projects linked to a GitHub repository. A project without a
-link keeps the behaviour and the dots of that design.
+applies only to projects linked to a GitHub repository whose Worker has the
+new capability. Any other project keeps the behaviour and the dots of that
+design, and none of the locks below.
 
 ## What was found first
 
@@ -22,16 +23,23 @@ link keeps the behaviour and the dots of that design.
   token to one repository. There is no pull request method yet.
 - A clone token travels like this: the API dispatches a command without a
   token; the Worker asks with `credential.request` for that command; the
-  `CredentialBroker` grants once, on the same socket, and revokes the token on
-  the command result, on a timer or on close. In the Worker the token exists
-  only in memory and in the `ATLAS_GIT_TOKEN` variable of its own network Git
-  processes, read by `git-credential-helper.sh`.
+  `CredentialBroker` checks the command's row in `operations`, grants once on
+  the same socket, and revokes the token on the command result, on a hold
+  timer, when a newer grant replaces it, or when the API shuts down. In the
+  Worker the token exists only in memory and in the `ATLAS_GIT_TOKEN` variable
+  of its own network Git processes, read by `git-credential-helper.sh`.
+- `operations` is the project's life cycle: one row per project, its result
+  sets the project's state, and pending rows are sent again on reconnect. A
+  push does not fit it.
 - A cloned project has an `origin` remote without a token in the address.
   `github_links` stores `repositoryId`, `fullName` and `defaultBranch`.
 - A task works in a worktree on branch `atlas/task-<key>`, created from the
   project checkout's HEAD. The agent's commits are in its own object folder;
-  the Worker copies them into the project's object store while the session
-  runs and at exit (`apps/worker/src/sessions/objects.ts`).
+  the Worker checks and copies them into the project's object store while the
+  session runs and at exit (`apps/worker/src/sessions/objects.ts`).
+- The agent owns its worktree and its index. The Worker's existing code
+  deliberately runs no Git command inside a task worktree, because a hostile
+  worktree can make Git run a program of the agent's choice as the Worker.
 - `moveTask` checks the revision and the anchor only. No move is locked today.
 - The App receives no events from GitHub and Atlas runs locally, so a merge
   can only be found by asking GitHub.
@@ -40,34 +48,37 @@ link keeps the behaviour and the dots of that design.
 ## Goals
 
 - A turn that ends with new commits is pushed and has a pull request without
-  any action by the user.
-- The card and the task panel say truthfully where the work is: not committed,
-  being pushed, pull request open, merged, or failed and why.
+  any action by the user, also after a restart, an outage or a lost reply.
+- The card and the task panel say truthfully where the work is: nothing
+  committed, being pushed, pull request open, merged, or failed and why.
 - A card in Working cannot be moved by hand while its work is in progress, and
-  reaches Done only through a merged pull request.
-- The user can still drop a task.
+  a task of such a project reaches Done only through a merged pull request.
+- The user can still drop a task, in every state.
 
 ## Non-goals
 
 - Merging, reviewing or commenting on pull requests from Atlas.
 - Pulling the merged default branch into the project checkout.
 - Removing worktrees or task branches after a merge.
-- Projects without a GitHub link, and agents other than through the Worker.
+- Telling the user about uncommitted files in the worktree (see Known limits).
 - Draft pull requests, labels, reviewers, templates.
 
 ## Anti-goals
 
 - A write token inside the sandbox, in the database, the journal, a Git
   config, a command line or a log.
-- A push to any ref other than the task's own branch, or a forced push.
-- A green dot while the last commit is not on GitHub.
+- A push to any ref other than the task's own branch, or an overwrite of
+  commits on GitHub that Atlas did not push itself.
+- A Git command run by the Worker inside a task worktree.
+- A green dot while the last reported commit is not on GitHub.
 - A task stuck in Working with no way out.
 
 ## Approaches
 
 1. **The Worker pushes with a short-lived write token; the API opens the pull
    request and asks GitHub about merges.** Chosen by the user. It mirrors the
-   clone flow, keeps the App key in the API and the token out of the sandbox.
+   clone's token flow, keeps the App key in the API and the token out of the
+   sandbox.
 2. The agent pushes. Rejected: it needs a write token inside the sandbox,
    which the project rules forbid.
 3. The API pushes. Rejected: the repository is on the Worker; shipping it to
@@ -80,196 +91,199 @@ new commits. The user chose every turn end.
 
 ### Reporting the work
 
-At every turn end (the `Stop` hook, whatever activity it yields) and at
-session exit, the Worker makes sure the agent's objects are copied into the
-project's object store, then reads the task worktree and sends the API a new
-message `session.work` for the task:
+The Worker sends the API a new message `session.work` for a task:
 
 - `head`: the commit of the task branch, or null when it cannot be read;
-- `ahead`: how many commits the branch has that `origin/<default branch>` does
-  not (as known locally; no fetch);
-- `dirty`: whether `git status --porcelain` reports anything.
+- `ahead`: how many commits `head` has that `origin/<default branch>` does not
+  (as known locally; no fetch).
 
-Only a Worker with the new capability sends it. The message carries no file
-names, no diff and no text from the agent.
+Both are read in the project checkout with plumbing commands, after the
+agent's objects have been checked and copied there. No Git command runs in the
+task worktree, so the message does not say whether files are uncommitted. It
+carries no file names, no diff and no text from the agent.
+
+It is sent at every turn end (the `Stop` hook, whatever activity it yields),
+at session exit, and for every task worktree the Worker knows when its socket
+connects (with `session.sync`), so the API learns about work done while it was
+away. At most one per task every few seconds; the agent can write its status
+file and must not be able to drive pushes faster than that.
 
 ### Pushing
 
-The API keeps, per task, the last pushed commit. On `session.work` for a task
-of a linked project it dispatches a new repository command `repository.push`
-when `ahead > 0` and `head` differs from the last pushed commit. A dirty
-worktree does not stop the push of what is committed.
+The API keeps one row per task (the table below) with the last reported
+commit and the last pushed commit. It starts a push for a task when the
+reported commit differs from the pushed one and `ahead > 0`:
 
-The command payload: the project's relative path, the branch name and the
-expected `head`. It carries no token. The Worker:
+- on `session.work`;
+- on a timer, about once a minute, for rows where the two still differ and no
+  push is pending, while the Worker is connected. This is the retry after a
+  failure, an outage, a restart or a lost reply. Failures back off; the
+  builder picks the steps.
+
+A push is its own command, `repository.push`, not a row in `operations`. Its
+pending state (command ID, Worker, expected commit, deadline) is stored in the
+task's row. It is not sent again on reconnect; a pending push past its
+deadline counts as lost and the timer starts a new one. Its result never
+touches the project's state. The broker gains a second source to authorise
+from: for a `repository.push` it checks the pending push in the task's row the
+way it checks an operation for a clone (same Worker, same socket, one grant,
+inside the grant window).
+
+The command payload: the project's relative path, the branch name, the
+expected commit and the last pushed commit (or none). It carries no token.
+The Worker:
 
 1. checks that the branch is `atlas/task-<key>` of a worktree it created for
    that project, and that the branch points at the expected commit;
-2. asks for a credential for this command, as a clone does;
-3. runs, in the project checkout, with the clone's network Git environment
-   plus hooks disabled (`core.hooksPath` pointing at nothing):
-   `git push origin <head>:refs/heads/<branch>`, no force;
-4. reports the pushed commit, or an error.
+2. asks for a credential for this command, as a clone does; the grant names
+   the repository, and the Worker builds the address from it as a clone does;
+3. runs, in the project checkout, with the clone's network Git environment and
+   pinned settings, hooks disabled, and tags, submodules and any rewriting of
+   the address switched off by explicit options:
+   `git push <address> <commit>:refs/heads/<branch>`, with
+   `--force-with-lease=<branch>:<last pushed commit>` when there is one;
+4. reports the pushed commit, or an error code.
 
-The broker grants a push exactly as it grants a clone, with these differences:
-the command kind is `repository.push`, the rights are Contents write, and the
-hold time is short (the builder picks it; minutes, not the clone's hour). All
-clone-token rules apply unchanged: one grant, same socket, revoked on the
-result, never stored or logged.
+The lease lets the agent amend or rebase its own task branch. If GitHub's
+branch is not at the commit Atlas pushed last, someone else pushed there: the
+push is refused, nothing is overwritten, and the task shows the failure.
 
-One push per task at a time. A `session.work` that arrives during a push is
-remembered and handled when the push ends.
-
-A rejected push (the remote branch moved, a protected branch, a change to
-workflow files that the token may not make) is not retried with force. It is
-reported and tried again at the next turn end.
+The rights of the token are Contents write, for that repository; the hold time
+is minutes (the builder picks it), not the clone's hour. All clone-token rules
+apply unchanged. Pushes run one at a time per project checkout.
 
 ### The pull request
 
-After a successful push the API, with its own installation token limited to
-that repository:
+After every successful push the API, with its own installation token limited
+to that repository and to Pull requests write, revoked after use:
 
-- if the task has no pull request, or its pull request is closed, opens one:
-  head `atlas/task-<key>`, base the link's `defaultBranch`, not a draft; the
-  title is the task title; the body is the task description followed by a
-  line naming Atlas and the task ID;
-- otherwise does nothing: the push already updated the open pull request.
+- reads the task's pull request from GitHub if the row has one;
+- if there is none, or it is closed or merged, opens one: head
+  `atlas/task-<key>`, base the link's `defaultBranch`, not a draft; the title
+  is the task title; the body is the task description followed by a line
+  naming Atlas and the task ID;
+- if GitHub answers that a pull request for that head already exists, adopts
+  it instead of failing.
 
-If GitHub answers that a pull request for that head already exists, the API
-adopts it instead of failing.
+So a commit pushed just before a merge is noticed gets a new pull request
+instead of being left on a merged branch.
 
-A new table holds one row per task: repository ID, pull request number, URL,
-state (`open`, `merged`, `closed`), the last pushed commit and the last error
-code. The task description is sent to GitHub as the user's own text; nothing
-from the agent's output is.
+The row per task holds: repository ID, pull request number, URL and state
+(`open`, `merged`, `closed`, `unreachable`), the last reported commit, the
+last pushed commit, the pending push, and the last error code with its time.
+A new pull request for the same task overwrites the pull request fields;
+GitHub keeps the history. The task description is sent to GitHub as the user's
+own text; nothing from the agent's output is.
 
 ### Finding the merge
 
-One timer in the API, about once a minute, reads every pull request in state
-`open` from GitHub (one request each). Timers are injected as in the broker.
+The same timer reads every pull request in state `open` from GitHub (one
+request each). Timers are injected as in the broker.
 
 - Merged: the row becomes `merged`; the task moves to the end of Done (a move
-  by Atlas, not subject to the lock); a running session for the task is
-  stopped.
+  by Atlas, not subject to the lock). A running session is left alone; the
+  user stops it.
 - Closed without merge: the row becomes `closed`. The card stays in Working
   and is no longer locked by the pull request.
-- An error from GitHub is logged without secrets and the row is tried again on
-  the next round.
+- GitHub says the repository or the pull request cannot be reached (not found,
+  no access, App removed): after several rounds in a row the row becomes
+  `unreachable`, which unlocks like `closed`. A later successful push makes it
+  `open` again through the pull request step above.
+- Any other error is logged without secrets and tried again next round.
 
 After an API restart the timer continues from the table.
 
 ### The lock
 
-For a task of a linked project in Working, a move by hand is refused
-(403 `task_locked`) while either holds:
+These rules apply to tasks of a linked project whose Worker has the push
+capability.
 
-- its session is running (any status other than none, ended or problem with no
-  live process);
-- its pull request is `open`.
+- A task in Working cannot be moved by hand (403 `task_locked`) while its
+  session has a live process, or its pull request is `open`.
+- No task can be moved into Done by hand, from any column. Done is reached
+  only by a merge. (The user's rule: "we can move to Done only if the pull
+  request is created and merged".)
+- Everything else is unchanged.
 
-Otherwise the task can be moved by hand to any column except Done. A move by
-hand into Done from Working is always refused for a linked project. Moves of
-tasks in other columns are unchanged.
+Stop always works, also on a locked task. So the ways out are: close the pull
+request on GitHub; or, when there is no pull request, stop the session. If
+GitHub cannot be reached at all, the pull request becomes `unreachable` and
+stops locking.
 
-So the ways out are: close the pull request on GitHub, or, when there is no
-pull request, stop the session. A task moved back and later moved into Working
-again starts or resumes its session as today; its next push opens a new pull
-request if the old one is closed.
+A task moved back and later moved into Working again starts or resumes its
+session as today; its next push opens a new pull request if the old one is
+closed. If the API has a way to delete a task, it is refused under the same
+conditions as a move, and Atlas never closes a pull request itself.
 
-The Board does not let a locked card be picked up and says why in the task
-panel. The API is the authority: the Board's existing rollback handles a
-refused move.
+The Board does not let a locked card be picked up, does not offer Done as a
+drop target for these projects, and says why in the task panel. The API is the
+authority: the Board's existing rollback handles a refused move.
 
 ### Status
 
-For a linked project the turn-end statuses change. Other statuses stay as in
-the earlier design.
+For these projects the dot is decided as below, first match wins. Other
+statuses (starting, working, the Worker offline, a failed start) stay as in
+the earlier design and come before this table while they hold.
 
-| Situation at turn end                             | Dot   | Panel sentence says                        |
-| ------------------------------------------------- | ----- | ------------------------------------------ |
-| Nothing committed beyond the default branch       | amber | waiting for you; nothing committed yet     |
-| New commits, push or pull request in progress     | blue  | pushing the work                           |
-| Last commit pushed, pull request open             | green | pull request open, with its link           |
-| As above but the worktree has uncommitted changes | green | the same, plus "uncommitted changes"       |
-| Commits pushed earlier, newer work not committed  | green | the same, plus "uncommitted changes"       |
-| Push or pull request failed                       | red   | what failed, in a sentence from a code     |
-| Pull request merged                               | green | merged; the card is in Done                |
-| Pull request closed without merge                 | amber | pull request closed; the card can be moved |
-| The agent asked a question (dialog or in text)    | amber | as today; it wins over the rows above      |
+| Situation                                                    | Dot   | Panel sentence says                    |
+| ------------------------------------------------------------ | ----- | -------------------------------------- |
+| The agent asked a question (dialog or in text)               | amber | as today                               |
+| A push or the pull request failed and has not succeeded yet  | red   | what failed, in a sentence from a code |
+| Reported commit differs from the pushed one, or push pending | blue  | pushing the work                       |
+| Pull request merged                                          | green | merged; the card is in Done            |
+| Reported commit pushed, pull request open                    | green | pull request open, with its link       |
+| Pull request closed or unreachable                           | amber | which, and that the card can be moved  |
+| Turn ended, nothing committed beyond the default branch      | amber | waiting for you; nothing committed yet |
+
+The rows about the pull request hold whether the session is running, ended or
+stopped: an ended session with an open pull request is green.
 
 The summary gains the pull request's number, URL and state so the panel can
 link to it. New reasons are added to `SessionReasonSchema` for the rows above;
-the builder names them.
-
-### Limits kept on purpose
-
-- Only `refs/heads/atlas/task-<key>` is ever pushed, and never with force.
-- The pull request base is the stored default branch; a changed default branch
-  on GitHub is not followed.
-- A merge is seen up to about a minute late.
-
-### Details settled after the builder check
-
-These are the designer's calls, not the user's words.
-
-- The table is keyed by task. A new pull request for the same task overwrites
-  the row; GitHub keeps the history.
-- "Pushing" is not stored. It is derived from a push command that is pending
-  for the task. The stored state is the last pushed commit and the last error.
-  After an API restart or a lost result nothing is pending, so the task shows
-  its stored state, and the next `session.work` pushes again. A push of a
-  commit that is already on GitHub succeeds and changes nothing, so a repeat
-  is harmless.
-- After a merge, a later `session.work` for that task is handled like any
-  other: if it brings a new commit, the commit is pushed and a new pull
-  request is opened, and the row becomes `open` again. The card is then in
-  Done with an open pull request; it is not moved back. This can only happen
-  if the user starts the session again on a Done task.
-- Stop always works, also on a locked task. Stopping is how a task without a
-  pull request is unlocked.
-- "Dropping a task" means moving it out of Working. If the API has a way to
-  delete a task, it is refused with `task_locked` under the same conditions,
-  and an open pull request is never closed by Atlas.
-- GitHub refusing the App (removed, or no access to the repository) is a
-  failure like any other: red with a sentence from a code, tried again at the
-  next turn end; the poll leaves the row `open` and tries again next round.
-- Pushes are serialized per project checkout, not only per task.
-- An empty description gives a body with only the Atlas line. A body longer
-  than GitHub accepts is cut at a safe length with a note that it was cut.
-- The Board must show a card that Atlas moved to Done without a reload. If the
-  existing polls do not refetch tasks, the builder adds that.
+the builder names them. The Board must show a card that Atlas moved to Done
+without a reload; if the existing polls do not refetch tasks, the builder adds
+that.
 
 ## Contracts and compatibility
 
-- New capability `repository.push`. A Worker without it is never sent the
-  command and never sends `session.work`; its tasks behave as in the earlier
-  design, and the lock by pull request never engages because none is opened.
+- New capability `repository.push`, which adds a fifth accepted capability
+  list. A Worker without it is never sent the command and its `session.work`
+  is not expected; its projects behave as in the earlier design.
 - New Worker message `session.work`; new command and result for
   `repository.push`; the credential messages are reused unchanged.
 - `SessionSummary` gains the pull request fields and reasons; the sessions
   route returns them. The task move route gains the `task_locked` refusal.
 - A database migration adds the table.
-- `docs/development/protocol.md`, `local-setup.md` (the sentence that nothing
-  uses the write rights yet) and `AGENTS.md` (the token is no longer always
-  read-only) are updated with the change.
+- `docs/development/protocol.md`, `local-setup.md` and `AGENTS.md` are updated
+  with the change: the write rights are now used, the token handed to a Worker
+  is no longer always read-only, and pull requests run the repository's
+  automation (see Known limits).
 
 ## Tests
 
 - Contracts: the new message, command, summary fields and capability lists.
 - Worker, with real Git and the stand-in Git server accepting pushes: what
-  `session.work` reports for clean, dirty and ahead worktrees; a push sends
-  only the task branch; the token appears in no command line, config or
-  journal; hooks do not run; a moved remote branch is reported, not forced.
-- API, with the GitHub stand-in gaining pull request routes: push dispatched
-  only when the head changed; grant rights are write for a push and read for a
-  clone; pull request opened once, adopted when it exists, reopened as a new
-  one after a close; the poll moves a merged task to Done and unlocks a closed
-  one; every lock rule of the move route; status for each table row.
-- Board: a locked card cannot be picked up; the panel shows the link and each
-  sentence; a refused move rolls back.
+  `session.work` reports; no Git process is started in the task worktree, with
+  a hostile worktree (a nested repository whose config names a program) as the
+  test; a push sends only the task branch to the address from the grant, also
+  when the checkout's config tries to redirect it; the token appears in no
+  command line, config or journal; hooks do not run; an amended branch is
+  pushed with the lease; a branch moved by someone else is refused and left
+  alone.
+- API, with the GitHub stand-in gaining pull request routes: push started only
+  when the reported commit changed; retried by the timer after a failure, a
+  lost reply and a restart; never two at once per project; grant rights are
+  write for a push and read for a clone; a push is refused a credential
+  without its pending row; pull request opened once, adopted when it exists,
+  a new one after a close and after a merge seen late; the poll moves a merged
+  task to Done, unlocks a closed one and gives up on an unreachable one; every
+  lock rule of the move route; status for each table row.
+- Board: a locked card cannot be picked up; Done is not a drop target; the
+  panel shows the link and each sentence; a refused move rolls back.
 
-Existing tests that must change (capability lists, the stand-ins, move tests)
-are listed file by file in the plan and need the user's permission first.
+Existing tests that must change (capability lists, the stand-ins, move tests,
+any test that moves a task to Done by hand in a linked project) are listed
+file by file in the plan and need the user's permission first.
 
 ## Verification
 
@@ -281,25 +295,44 @@ task from Working to a merged pull request.
 
 ## Known limits
 
+- Pull requests from a branch of the same repository run that repository's
+  workflows, with its secrets, on code an agent wrote, as soon as Atlas pushes
+  and with nobody looking first. Atlas does not review what it pushes. This is
+  stated in `local-setup.md`.
 - A push that changes files under `.github/workflows` is refused by GitHub
   because the App has no Workflows right; the task shows the failure.
-- Pull requests run the repository's own automation with whatever the agent
-  committed. Atlas does not review what it pushes.
-- If the user pushes to the task branch from elsewhere, the next push by Atlas
-  is rejected and the task shows it; Atlas does not merge or force.
+- A task branch starts from the project checkout's HEAD. If the checkout has
+  commits of the user's that are not on GitHub, or is on another branch, the
+  pull request contains them. If the repository was cloned empty, GitHub has
+  no base branch and the pull request fails until one exists.
 - The project checkout is not updated after a merge, so later tasks still
   branch from the old HEAD until the user pulls. This is the next thing to
   solve.
+- An agent can write every `refs/heads/atlas/*` of its project, so one task's
+  agent can move another task's branch, and Atlas would push it. Agents of one
+  project already share its checkout.
+- Uncommitted files are invisible: a turn that ends with edits but no commit
+  shows amber "nothing committed yet", or green if earlier commits are pushed.
+- A pull request reopened on GitHub after Atlas saw it closed is not followed
+  until the next push.
+- A merge is seen up to about a minute late. A changed default branch on
+  GitHub is not followed.
+- A task with no code change can never reach Done in such a project, except by
+  merging some pull request for it.
 
 ## Follow-ups
 
-- Updating the project checkout after a merge (a pull by the Worker).
+- Updating the project checkout after a merge, and branching new tasks from
+  the fetched default branch.
 - Removing merged worktrees and branches.
-- A lock for Done reached by hand from other columns, if wanted.
+- A safe way to tell the user about uncommitted files.
+- A way to finish a task that needs no code change.
 
 ## Left to the builder
 
 Names of the new reasons, error codes and table columns; where the timer
-lives; the push hold time; how the Board learns that a task moved to Done
-(the existing polls may be enough); how `ahead` is computed when
-`origin/<default branch>` is missing locally.
+lives; the push hold time, deadline, back-off steps and the minimum time
+between reports; how many unreachable rounds are "several"; how `ahead` is
+computed when `origin/<default branch>` is missing locally; the length at
+which a long description is cut (with a note that it was cut; an empty one
+gives only the Atlas line).
