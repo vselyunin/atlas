@@ -429,7 +429,11 @@ it), every task in Working works towards a pull request:
    branch, and the API revokes the token afterwards. A first push only creates the branch or moves
    it forward; a later one replaces only the commit Atlas pushed last, so the agent may amend or
    rebase its own branch, but a branch someone else pushed to on GitHub is left alone and the task
-   shows the failure.
+   shows the failure. When that refusal comes while the task has no open pull request (GitHub may
+   have deleted the branch after a merge or a close), the next try goes without that condition:
+   it creates the branch again or moves it forward, and a branch that someone else moved stays
+   refused, with the same growing waits. While the pull request is open, every try keeps the
+   condition.
 3. The API then opens a pull request from the task branch into the default branch the link
    recorded, with the task title as its title and the task description plus a line naming Atlas
    and the task as its body, using a token of its own with Pull requests write, revoked after use.

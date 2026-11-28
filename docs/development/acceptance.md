@@ -368,9 +368,7 @@ are excluded. In a browser, with sign-in off and no Worker, a card in an unlinke
 still moved to Done by keyboard. Not checked: the pull request states and the lock in a
 browser, and the whole flow against github.com, including whether GitHub accepts opening a
 pull request with the App's token and whether its "already exists" answer has the expected
-text. Open: after the task branch is deleted on GitHub, later pushes for that task fail as
-"someone else pushed" until the project is relinked, because the fix needs a change to
-`apps/api/tests/push-flow.test.ts` line 271 that the user has not approved; the test "never
+text. Open: the test "never
 touches the project state" in the same file checks a value a later step can overwrite, which
 is unlikely to fail but possible; a report whose commit cannot be read clears a stored push
 failure; and a merged card that was moved out of Done and then got new unmerged commits can be
@@ -398,6 +396,8 @@ The user explicitly approved these changes to existing tests and test helpers:
   the branch exceed it and past commit messages are not reworded.
 - `apps/worker/tests/clone-connection.test.ts`: add `'repository.push'` to the expected
   capabilities, after the Worker gained that capability.
+- `apps/api/tests/push-flow.test.ts` line 271 expects no lease after a refused lease with no open
+  pull request.
 
 Other tests were added as new files. Mandatory TDD is not enabled. The root and
 per-app instructions preserve the requirement to ask before changing tests.
