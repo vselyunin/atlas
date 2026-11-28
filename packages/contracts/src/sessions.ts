@@ -132,7 +132,23 @@ export const SessionReasonSchema = z.enum([
   'worker_lost',
   'exited',
   'stopped',
+  'pushing',
+  'push_failed',
+  'pull_request_failed',
+  'pull_request_open',
+  'pull_request_merged',
+  'pull_request_closed',
+  'pull_request_unreachable',
+  'nothing_committed',
 ]);
+
+export const PullRequestStateSchema = z.enum(['open', 'merged', 'closed', 'unreachable']);
+
+export const PullRequestSummarySchema = z.strictObject({
+  number: z.int().positive(),
+  url: z.url(),
+  state: PullRequestStateSchema,
+});
 
 export const SessionSummarySchema = z.strictObject({
   status: SessionStatusSchema,
@@ -140,10 +156,13 @@ export const SessionSummarySchema = z.strictObject({
   message: z.string().nullable(),
   exitCode: z.int().nullable(),
   since: TimestampSchema.nullable(),
+  pullRequest: PullRequestSummarySchema.optional(),
+  locked: z.literal(true).optional(),
 });
 
 export const SessionListResponseSchema = z.strictObject({
   items: z.array(z.strictObject({ taskId: IdSchema, ...SessionSummarySchema.shape })),
+  doneByMerge: z.literal(true).optional(),
 });
 
 export const versionSessionsPath = (projectId: string, versionId: string) =>
@@ -186,6 +205,8 @@ export type SessionActivityPayload = z.infer<typeof SessionActivityPayloadSchema
 export type SessionSyncPayload = z.infer<typeof SessionSyncPayloadSchema>;
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 export type SessionReason = z.infer<typeof SessionReasonSchema>;
+export type PullRequestState = z.infer<typeof PullRequestStateSchema>;
+export type PullRequestSummary = z.infer<typeof PullRequestSummarySchema>;
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 export type SessionListResponse = z.infer<typeof SessionListResponseSchema>;
 export type BoardToApiSessionMessage = z.infer<typeof BoardToApiSessionMessageSchema>;

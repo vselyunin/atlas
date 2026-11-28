@@ -14,6 +14,7 @@ import type { ApiContext } from '../db/client.js';
 import type { CredentialBroker } from '../github/credentials.js';
 import { ApiError } from '../http/errors.js';
 import { applyAcceptance, applyResult, dispatchPending } from '../operations/service.js';
+import type { TaskPullRequests } from '../pulls/service.js';
 import type { SessionHub } from '../sessions/hub.js';
 import type { WorkerRegistry } from './registry.js';
 
@@ -51,6 +52,7 @@ export function registerGateway(
   workerToken: string,
   sessions: SessionHub,
   broker: CredentialBroker,
+  pulls: TaskPullRequests,
 ) {
   const authorization = Buffer.from(`Bearer ${workerToken}`);
   app.route({
@@ -211,6 +213,14 @@ export function registerGateway(
               break;
             case 'session.sync':
               sessions.onSync(workerId, message.payload);
+              break;
+            // Neither is acknowledged: a report comes again, and a lost result ends at the
+            // push's deadline.
+            case 'session.work':
+              pulls.onWork(workerId, message.payload);
+              break;
+            case 'repository.push.result':
+              pulls.onPushResult(workerId, message);
               break;
             case 'protocol.error':
               request.log.info({ requestId: request.id }, 'Worker reported a protocol error');

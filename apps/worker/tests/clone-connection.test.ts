@@ -100,6 +100,7 @@ it('registers the clone capability and clones with a granted credential', async 
         'agent.session',
         'repository.clone',
         'agent.session.status',
+        'repository.push',
       ],
     });
     expect(messages.map((message) => message.type)).toContain('command.accepted');

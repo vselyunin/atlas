@@ -1301,3 +1301,26 @@ fieldset {
   justify-content: space-between;
   gap: 12px;
 }
+.pull-request-note {
+  margin: 12px 0 0;
+}
+.pull-request-note p {
+  margin: 0;
+}
+.pull-request-sentence {
+  color: var(--text);
+  font-size: 12px;
+}
+.pull-request-link {
+  font-size: 12px;
+  margin-top: 4px;
+}
+.pull-request-link a {
+  color: var(--focus);
+}
+.pull-request-note .field-note {
+  margin: 6px 0 0;
+}
+.task-open[aria-disabled='true'] {
+  cursor: default;
+}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { PullTimers } from './pulls/service.js';
 
 export const LOOPBACK_HOST = '127.0.0.1';
 
@@ -54,6 +55,8 @@ export interface ApiOptions extends z.infer<typeof optionsSchema> {
   auth?: AuthOptions;
   // How often an open Board session socket checks that its session still exists.
   sessionRecheckMs?: number;
+  // Runs the task pull request tick; real interval timers when absent.
+  pullTimers?: PullTimers;
 }
 
 const SESSION_RECHECK_MS = 30_000;
@@ -82,6 +85,7 @@ export function validateOptions(options: ApiOptions) {
     now: () => (options.now?.() ?? new Date()).toISOString(),
     logger: options.logger ?? false,
     logStream: options.logStream,
+    pullTimers: options.pullTimers,
     auth: resolveAuth(options.auth),
     sessionRecheckMs: z
       .int()

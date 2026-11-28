@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import pty from 'node-pty';
 import type { IPty } from 'node-pty';
-import { MAX_SESSION_OUTPUT_CHARS } from '@atlas/contracts';
+import { MAX_SESSION_OUTPUT_CHARS, taskBranchName } from '@atlas/contracts';
 import type {
   SessionActivityMessage,
   SessionExit,
@@ -37,6 +37,8 @@ import {
 import { hookSettings, watchStatus, writeHookScript } from './status.js';
 import type { AgentActivity } from './status.js';
 import { trustWorktree } from './trust.js';
+import { WORK_REPORT_INTERVAL_MS, WorkReporter } from './work.js';
+import type { TaskWork } from './work.js';
 import { ensureWorktree, sessionKey } from './worktree.js';
 import type { AgentSettings, WorkerConfig } from '../config.js';
 
@@ -90,6 +92,8 @@ export class SessionManager {
   private readonly stopGraceMs: number;
   private readonly objectSyncMs: number;
   private readonly statusPollMs: number | undefined;
+  // Reports the commit of each task branch; only when the owner asked for the reports.
+  private readonly work: WorkReporter | null;
   private queue: Promise<void> = Promise.resolve();
   private stopped = false;
   private excludes: Promise<string> | undefined;
@@ -103,6 +107,8 @@ export class SessionManager {
       objectSyncMs?: number;
       home?: string;
       statusPollMs?: number;
+      onWork?: (work: TaskWork) => void;
+      workIntervalMs?: number;
     } = {},
   ) {
     this.root = config.root;
@@ -112,6 +118,17 @@ export class SessionManager {
     this.stopGraceMs = options.stopGraceMs ?? 5_000;
     this.objectSyncMs = options.objectSyncMs ?? 2_000;
     this.statusPollMs = options.statusPollMs;
+    this.work =
+      options.onWork === undefined
+        ? null
+        : new WorkReporter(options.onWork, {
+            minIntervalMs: options.workIntervalMs ?? WORK_REPORT_INTERVAL_MS,
+          });
+  }
+
+  // Reports the work of every task folder, for example when the Worker connects.
+  reportKnownWork(): Promise<void> {
+    return this.work?.reportKnown(this.root) ?? Promise.resolve();
   }
 
   start(payload: SessionStartPayload): Promise<void> {
@@ -277,9 +294,20 @@ export class SessionManager {
       if (notice !== null) {
         this.emit({ type: 'session.output', payload: { sessionId, runId, data: notice } });
       }
+      // Older task folders with a short key are on a branch that is not the task's: never reported.
+      const reportWork = () => {
+        if (branch === taskBranchName(sessionId)) {
+          this.work?.report(this.root, payload.relativePath, sessionId);
+        }
+      };
+      // A turn has ended: report the branch once its commits are in the project's store.
+      const turnEnded = () => {
+        if (this.work !== null) void objects.sync().then(reportWork);
+      };
       // Without hooks an activity would never update, so only Claude reports one.
       if (isClaude && mode !== 'first') {
         this.report(sessionId, session, { activity: 'idle', detail: 'resumed' });
+        turnEnded();
       }
       const runStatus = status;
       const watcher =
@@ -287,7 +315,10 @@ export class SessionManager {
           ? null
           : watchStatus(
               runStatus.file,
-              (activity) => this.report(sessionId, session, activity),
+              (activity) => {
+                this.report(sessionId, session, activity);
+                if (activity.activity !== 'working') turnEnded();
+              },
               this.statusPollMs,
             );
       terminal.onData((data) => {
@@ -310,6 +341,7 @@ export class SessionManager {
         const finished: Promise<void> = objects
           .finish()
           .then(async (message) => {
+            reportWork();
             await this.afterRun(key, record, runStatus, isClaude);
             this.emit({
               type: 'session.exit',
@@ -456,6 +488,7 @@ export class SessionManager {
 
   stopAll(): void {
     this.stopped = true;
+    this.work?.stop();
     for (const pending of this.pending.values()) pending.cancelled = true;
     for (const session of this.sessions.values()) this.kill(session);
     // Nothing starts after this, so the excludes file and status folders can go with the Worker.

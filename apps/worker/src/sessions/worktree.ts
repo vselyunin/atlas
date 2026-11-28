@@ -41,7 +41,7 @@ async function requireRealDirectory(path: string, label: string) {
 // A task folder is reused across sessions, and an earlier agent could have changed it. Before Git
 // runs there, check that it still belongs to the project repository: a redirected worktree would
 // make Git load config and hooks of the agent's choosing.
-async function requireLinkedWorktree(path: string, commonDir: string) {
+export async function requireLinkedWorktree(path: string, commonDir: string) {
   const pointer = await readFile(join(path, '.git'), 'utf8').catch(() => null);
   // Like Git, drop only the line ending: a leading space is part of the path.
   const line = (text: string) => text.replace(/[\r\n]+$/, '');

@@ -24,12 +24,17 @@ export function registerSessionRoutes(
   hub: SessionHub,
   allowedOrigin: string,
   authSessions?: SessionStore,
+  // Whether the project's tasks reach Done only by a merged pull request.
+  doneByMerge?: (projectId: string) => boolean,
 ) {
   // The Board polls this for the status dots of a version's cards.
   app.get(`${API_BASE_PATH}/projects/:projectId/versions/:versionId/sessions`, (request) => {
     const { projectId, versionId } = parseInput(VersionParams, request.params);
     const taskIds = listTasks(context, projectId, versionId).map((task) => task.id);
-    return SessionListResponseSchema.parse({ items: hub.summaries(taskIds) });
+    return SessionListResponseSchema.parse({
+      items: hub.summaries(taskIds),
+      ...(doneByMerge?.(projectId) ? { doneByMerge: true } : {}),
+    });
   });
 
   app.route<{ Params: { taskId: string } }>({

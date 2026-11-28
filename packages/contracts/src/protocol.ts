@@ -24,6 +24,7 @@ import {
   AGENT_SESSION_STATUS_CAPABILITY,
   REPOSITORY_CLONE_CAPABILITY,
   REPOSITORY_INIT_CAPABILITY,
+  REPOSITORY_PUSH_CAPABILITY,
 } from './workers.js';
 
 export const WORKER_CONNECT_PATH = `${API_BASE_PATH}/workers/connect`;
@@ -45,6 +46,35 @@ const envelope = {
 };
 const commandEnvelope = { ...envelope, commandId: IdSchema };
 const emptyPayload = z.strictObject({});
+
+export const CommitIdSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+
+// The branch every task works on; the Worker and the API both derive it from the task ID.
+export const TASK_BRANCH_PATTERN = /^atlas\/task-[a-zA-Z0-9-]+$/;
+export function taskBranchName(taskId: string): string {
+  return `atlas/task-${taskId.replace(/[^a-zA-Z0-9-]/g, '') || 'task'}`;
+}
+
+// A closed list: the session summary's message carries the code, never free text.
+export const TaskWorkErrorCodeSchema = z.enum([
+  'invalid_branch',
+  'unknown_worktree',
+  'head_moved',
+  'credential_refused',
+  'credential_unavailable',
+  'invalid_credential',
+  'invalid_repository',
+  'remote_changed',
+  'push_rejected',
+  'push_timeout',
+  'push_interrupted',
+  'git_failed',
+  'push_lost',
+  'github_unavailable',
+  'repository_not_accessible',
+  'no_base_branch',
+  'pull_request_rejected',
+]);
 
 export const WorkerRegisterSchema = z.strictObject({
   ...envelope,
@@ -68,6 +98,13 @@ export const WorkerRegisterSchema = z.strictObject({
         z.literal(AGENT_SESSION_CAPABILITY),
         z.literal(REPOSITORY_CLONE_CAPABILITY),
         z.literal(AGENT_SESSION_STATUS_CAPABILITY),
+      ]),
+      z.tuple([
+        z.literal(REPOSITORY_INIT_CAPABILITY),
+        z.literal(AGENT_SESSION_CAPABILITY),
+        z.literal(REPOSITORY_CLONE_CAPABILITY),
+        z.literal(AGENT_SESSION_STATUS_CAPABILITY),
+        z.literal(REPOSITORY_PUSH_CAPABILITY),
       ]),
     ]),
   }),
@@ -221,6 +258,39 @@ export const SessionSyncMessageSchema = z.strictObject({
   payload: SessionSyncPayloadSchema,
 });
 
+// The Worker reports the commit of a task branch. No text from the agent travels here.
+export const SessionWorkSchema = z.strictObject({
+  ...envelope,
+  type: z.literal('session.work'),
+  payload: z.strictObject({
+    sessionId: IdSchema,
+    head: CommitIdSchema.nullable(),
+    ahead: z.int().min(0).max(1_000_000),
+  }),
+});
+
+// The write token is not in this message: the Worker asks for it by command ID.
+export const RepositoryPushSchema = z.strictObject({
+  ...commandEnvelope,
+  type: z.literal('repository.push'),
+  payload: z.strictObject({
+    projectId: IdSchema,
+    relativePath: RelativePathSchema,
+    branch: z.string().regex(TASK_BRANCH_PATTERN),
+    expectedHead: CommitIdSchema,
+    lastPushedHead: CommitIdSchema.nullable(),
+  }),
+});
+
+export const RepositoryPushResultSchema = z.strictObject({
+  ...commandEnvelope,
+  type: z.literal('repository.push.result'),
+  payload: z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('succeeded'), head: CommitIdSchema }),
+    z.strictObject({ status: z.literal('failed'), code: TaskWorkErrorCodeSchema }),
+  ]),
+});
+
 export const WorkerToApiMessageSchema = z.discriminatedUnion('type', [
   WorkerRegisterSchema,
   WorkerHeartbeatSchema,
@@ -233,6 +303,8 @@ export const WorkerToApiMessageSchema = z.discriminatedUnion('type', [
   SessionExitSchema,
   SessionActivityMessageSchema,
   SessionSyncMessageSchema,
+  SessionWorkSchema,
+  RepositoryPushResultSchema,
 ]);
 
 export const ApiToWorkerMessageSchema = z.discriminatedUnion('type', [
@@ -246,8 +318,13 @@ export const ApiToWorkerMessageSchema = z.discriminatedUnion('type', [
   SessionInputSchema,
   SessionResizeSchema,
   SessionStopSchema,
+  RepositoryPushSchema,
 ]);
 
+export type TaskWorkErrorCode = z.infer<typeof TaskWorkErrorCodeSchema>;
+export type SessionWork = z.infer<typeof SessionWorkSchema>;
+export type RepositoryPush = z.infer<typeof RepositoryPushSchema>;
+export type RepositoryPushResult = z.infer<typeof RepositoryPushResultSchema>;
 export type SessionStarted = z.infer<typeof SessionStartedSchema>;
 export type SessionOutput = z.infer<typeof SessionOutputSchema>;
 export type SessionExit = z.infer<typeof SessionExitSchema>;

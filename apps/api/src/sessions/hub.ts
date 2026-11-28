@@ -27,6 +27,7 @@ import { ApiError } from '../http/errors.js';
 import { getProject } from '../projects/service.js';
 import type { WorkerRegistry } from '../workers/registry.js';
 import { WORKER_LOST_MESSAGE, summarize } from './status.js';
+import type { WorkView } from './status.js';
 
 // Spike: sessions live in memory only. The task id is the session id.
 
@@ -79,6 +80,8 @@ export class SessionHub {
   private counter = 0;
   // Each Worker's latest registration number: a sync may end only sessions started before it.
   private readonly registrations = new Map<string, number>();
+  // The push and pull request state of a task whose project has pushes enabled.
+  private workSource: (taskId: string) => WorkView | undefined = () => undefined;
 
   constructor(
     private readonly context: ApiContext,
@@ -133,6 +136,23 @@ export class SessionHub {
     if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
       socket.close(SESSION_ENDED_CLOSE_CODE, 'Sign in to continue');
     }
+  }
+
+  setWorkSource(source: (taskId: string) => WorkView | undefined): void {
+    this.workSource = source;
+  }
+
+  // Whether the task has a session that has not exited.
+  hasLiveProcess(taskId: string): boolean {
+    const session = this.sessions.get(taskId);
+    return session !== undefined && session.state !== 'exited';
+  }
+
+  // Recomputes the task's status after its push or pull request changed and tells the Board.
+  notify(taskId: string): void {
+    const session = this.sessions.get(taskId);
+    if (session) this.refresh(taskId, session);
+    else this.broadcast(taskId, this.snapshot(taskId));
   }
 
   attach(taskId: string, socket: WebSocket): void {
@@ -251,6 +271,10 @@ export class SessionHub {
   }
 
   summary(taskId: string): SessionSummary {
+    return this.summaryWith(taskId, this.workSource(taskId));
+  }
+
+  private summaryWith(taskId: string, work: WorkView | undefined): SessionSummary {
     const session = this.sessions.get(taskId);
     const failedStart = this.failedStarts.get(taskId);
     return summarize({
@@ -259,16 +283,19 @@ export class SessionHub {
       workerOnline: session ? this.registry.isOnline(session.workerId) : false,
       // Only a task with neither needs the database.
       hasCheckout: session || failedStart ? true : this.hasCheckout(taskId),
+      ...(work ? { work } : {}),
     });
   }
 
-  // The summaries of the tasks that have a status to show. A task with neither a session nor a
-  // refused start shows none, so it is skipped without a database lookup.
+  // The summaries of the tasks that have a status to show: a session, a refused start, or a push
+  // or pull request. Any other task shows none.
   summaries(taskIds: string[]): Array<{ taskId: string } & SessionSummary> {
-    return taskIds
-      .filter((taskId) => this.sessions.has(taskId) || this.failedStarts.has(taskId))
-      .map((taskId) => ({ taskId, ...this.summary(taskId) }))
-      .filter(({ status }) => status !== 'none');
+    return taskIds.flatMap((taskId) => {
+      const work = this.workSource(taskId);
+      if (!work && !this.sessions.has(taskId) && !this.failedStarts.has(taskId)) return [];
+      const summary = this.summaryWith(taskId, work);
+      return summary.status === 'none' ? [] : [{ taskId, ...summary }];
+    });
   }
 
   private hasCheckout(taskId: string): boolean {

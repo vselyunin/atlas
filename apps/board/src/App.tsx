@@ -7,6 +7,7 @@ import { useProjects, useVersions, useTasks, useSessions, useWorkers } from './l
 import { errorMessage } from './lib/api';
 import { BoardDnd } from './features/board/BoardDnd';
 import { useTaskMove } from './features/board/useTaskMove';
+import { useMergedRefresh } from './features/board/useMergedRefresh';
 import { CreateProjectDialog } from './features/projects/CreateProjectDialog';
 import { CreateVersionDialog } from './features/projects/CreateVersionDialog';
 import { ProjectProvisioning } from './features/projects/ProjectProvisioning';
@@ -40,6 +41,7 @@ export function App() {
       new Map((sessionList.data?.items ?? []).map(({ taskId, ...summary }) => [taskId, summary])),
     [sessionList.data],
   );
+  useMergedRefresh(project?.id ?? '', version?.id ?? '', sessionList.data);
   const items = tasks.data?.items ?? [];
   const workerItems = workers.data?.items ?? [];
   const move = useTaskMove(project?.id ?? '', version?.id ?? '');
@@ -142,6 +144,7 @@ export function App() {
               onCreate={createTask}
               onMove={onMove}
               sessions={sessions}
+              doneByMerge={sessionList.data?.doneByMerge}
               disabled={move.isPending || !version || tasks.isPending}
             />
           </>
@@ -171,6 +174,8 @@ export function App() {
           onClose={() => setSelectedId(null)}
           onMove={onMove}
           moving={move.isPending}
+          summary={sessions.get(selectedTask.id)}
+          doneByMerge={sessionList.data?.doneByMerge}
         />
       )}
     </>

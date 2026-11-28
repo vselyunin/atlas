@@ -5,6 +5,8 @@ import type {
   TaskStatus,
   TaskType,
   Priority,
+  PullRequestState,
+  TaskWorkErrorCode,
   UserRole,
   Worker,
 } from '@atlas/contracts';
@@ -153,3 +155,35 @@ export const githubLinks = sqliteTable('github_links', {
   createdBy: text(),
   createdAt: text().notNull(),
 });
+
+// One row per task that has reported work. It holds commit IDs, a pending push and the pull
+// request; never a token.
+export const taskWork = sqliteTable(
+  'task_work',
+  {
+    taskId: text()
+      .primaryKey()
+      .notNull()
+      .references(() => tasks.id),
+    repositoryId: integer().notNull(),
+    reportedHead: text(),
+    reportedAhead: integer().notNull().default(0),
+    pushedHead: text(),
+    lostHead: text(),
+    pendingCommandId: text(),
+    pendingWorkerId: text(),
+    pendingHead: text(),
+    pendingDeadline: text(),
+    failures: integer().notNull().default(0),
+    nextAttemptAt: text(),
+    errorCode: text().$type<TaskWorkErrorCode>(),
+    errorAt: text(),
+    prNumber: integer(),
+    prUrl: text(),
+    prState: text().$type<PullRequestState>(),
+    prHead: text(),
+    unreachableRounds: integer().notNull().default(0),
+    updatedAt: text().notNull(),
+  },
+  (table) => [index('task_work_pending_command').on(table.pendingCommandId)],
+);

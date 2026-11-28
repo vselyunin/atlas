@@ -104,17 +104,37 @@ export function patchTask(
   );
 }
 
+// A move by Atlas after the task's pull request was merged: to the end of Done, with no revision
+// check and no lock. Null when the task is gone or already in Done.
+export function moveTaskToDone(context: ApiContext, taskId: string): Task | null {
+  return context.db.transaction(
+    (tx) => {
+      const task = tx.select(taskFields).from(tasks).where(eq(tasks.id, taskId)).get();
+      if (!task || task.status === 'done') return null;
+      const now = context.now();
+      const position = readColumn(tx, task.projectId, task.versionId, 'done').length;
+      const moved = updateTask(tx, task, { status: 'done', position }, now);
+      compactColumn(tx, readColumn(tx, task.projectId, task.versionId, task.status), now);
+      return moved;
+    },
+    { behavior: 'immediate' },
+  );
+}
+
 // Returns the moved task with the column it left, so callers can react to a change of column.
+// `guard` may refuse a change of column by throwing; a reorder inside one column never asks it.
 export function moveTask(
   context: ApiContext,
   taskId: string,
   { expectedRevision, status, beforeTaskId }: TaskMove,
+  guard?: (task: Task, status: TaskStatus) => void,
 ): { task: Task; previousStatus: TaskStatus } {
   return context.db.transaction(
     (tx) => {
       const task = requireCurrentTask(tx, taskId, expectedRevision);
       const unchanged = { task, previousStatus: task.status };
       if (beforeTaskId === task.id) return unchanged;
+      if (status !== task.status) guard?.(task, status);
       const destination = readColumn(tx, task.projectId, task.versionId, status).filter(
         (row) => row.id !== task.id,
       );

@@ -5,8 +5,18 @@ import {
   PROTOCOL_VERSION,
   RepositoryCloneCommandSchema,
   RepositoryInitCommandSchema,
+  RepositoryPushResultSchema,
+  RepositoryPushSchema,
+  SessionWorkSchema,
 } from './protocol.js';
-import type { CommandResult, RepositoryCloneCommand, RepositoryInitCommand } from './protocol.js';
+import type {
+  CommandResult,
+  RepositoryCloneCommand,
+  RepositoryInitCommand,
+  RepositoryPush,
+  RepositoryPushResult,
+  SessionWork,
+} from './protocol.js';
 import { TaskSchema } from './tasks.js';
 import type { Task } from './tasks.js';
 import { VersionSchema } from './versions.js';
@@ -145,6 +155,46 @@ export function makeCommandResultFixture(overrides: Partial<CommandResult> = {})
     type: 'command.result',
     commandId: 'operation:example',
     payload: { status: 'succeeded', localPath: '/workspace/project' },
+    ...overrides,
+  });
+}
+
+export function makeSessionWorkFixture(overrides: Partial<SessionWork> = {}): SessionWork {
+  return SessionWorkSchema.parse({
+    protocolVersion: PROTOCOL_VERSION,
+    messageId: 'message:work',
+    type: 'session.work',
+    payload: { sessionId: 'task:example', head: 'a'.repeat(40), ahead: 1 },
+    ...overrides,
+  });
+}
+
+export function makeRepositoryPushFixture(overrides: Partial<RepositoryPush> = {}): RepositoryPush {
+  return RepositoryPushSchema.parse({
+    protocolVersion: PROTOCOL_VERSION,
+    messageId: 'message:push',
+    type: 'repository.push',
+    commandId: 'push:example',
+    payload: {
+      projectId: 'project:example',
+      relativePath: 'project',
+      branch: 'atlas/task-example',
+      expectedHead: 'a'.repeat(40),
+      lastPushedHead: null,
+    },
+    ...overrides,
+  });
+}
+
+export function makeRepositoryPushResultFixture(
+  overrides: Partial<RepositoryPushResult> = {},
+): RepositoryPushResult {
+  return RepositoryPushResultSchema.parse({
+    protocolVersion: PROTOCOL_VERSION,
+    messageId: 'message:push-result',
+    type: 'repository.push.result',
+    commandId: 'push:example',
+    payload: { status: 'succeeded', head: 'a'.repeat(40) },
     ...overrides,
   });
 }

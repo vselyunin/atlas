@@ -22,7 +22,7 @@ export const credentialHelperPath = fileURLToPath(
 );
 
 // The only variable that carries the token, read by the helper in the network Git processes.
-const TOKEN_VARIABLE = 'ATLAS_GIT_TOKEN';
+export const TOKEN_VARIABLE = 'ATLAS_GIT_TOKEN';
 const NETWORK_TIME_LIMIT_MS = 30 * 60_000;
 const LOCAL_TIME_LIMIT_MS = 10 * 60_000;
 const MAX_OUTPUT = 64 * 1024;
@@ -44,10 +44,12 @@ const failure = (code: string, message: string, attention = false): CommandOutco
 const uncertain = (target: string) =>
   failure('recovery_uncertain', `Inspect the preserved target before retrying: ${target}`, true);
 
-class GitFailure extends Error {
+export class GitFailure extends Error {
   constructor(
     message: string,
     readonly reason: 'exit' | 'aborted' | 'timeout' | 'spawn',
+    // Standard output of a process that exited with an error, such as a push's porcelain lines.
+    readonly output = '',
   ) {
     super(message);
   }
@@ -76,7 +78,7 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * Git variable that could redirect the repository, enable tracing or supply credentials, with
  * user-level configuration off, no terminal prompts and no LFS smudging.
  */
-function cloneEnvironment(root: string): Record<string, string> {
+export function cloneEnvironment(root: string): Record<string, string> {
   const env = childEnvironment(root);
   for (const name of Object.keys(env)) {
     if (name.startsWith('GIT_') && name !== 'GIT_CEILING_DIRECTORIES') delete env[name];
@@ -102,7 +104,7 @@ const commonConfig = [
  * system configuration (GIT_CONFIG_NOSYSTEM), so the target is trusted from the command line,
  * where Git honours safe.directory. Background maintenance is off: it would inherit the token.
  */
-function networkConfig(host: URL, target: string): string[] {
+export function networkConfig(host: URL, target: string): string[] {
   const protocol = host.protocol.slice(0, -1);
   const helper = `!/bin/sh ${[credentialHelperPath, protocol, host.host].map(shellQuote).join(' ')}`;
   return [
@@ -127,24 +129,28 @@ function networkConfig(host: URL, target: string): string[] {
 }
 
 // Processes without the token never reach the network.
-const localConfig = ['protocol.allow=never', ...commonConfig];
+export const localConfig = ['protocol.allow=never', ...commonConfig];
 
-const withConfig = (config: string[], args: string[]) => [
+export const withConfig = (config: string[], args: string[]) => [
   ...config.flatMap((entry) => ['-c', entry]),
   ...args,
 ];
 
-function scrub(text: string, secrets: string[]): string {
+function scrubbed(text: string, secrets: string[]): string {
   let result = text;
   for (const secret of secrets) if (secret) result = result.split(secret).join('[redacted]');
-  return result.trim().slice(-1_000);
+  return result;
+}
+
+function scrub(text: string, secrets: string[]): string {
+  return scrubbed(text, secrets).trim().slice(-1_000);
 }
 
 /**
  * Runs Git in its own process group so that ending it also ends its helpers. The signal and the
  * time limit kill the whole group. Standard error is scrubbed of the secrets before it is used.
  */
-function runGit(
+export function runGit(
   git: string,
   args: string[],
   options: {
@@ -203,14 +209,21 @@ function runGit(
       if (reason === 'aborted') finish(new GitFailure('The clone was stopped', 'aborted'));
       else if (reason === 'timeout') finish(new GitFailure('Git took too long', 'timeout'));
       else if (code === 0) finish(null);
-      else finish(new GitFailure(scrub(stderr, options.secrets ?? []), 'exit'));
+      else
+        finish(
+          new GitFailure(
+            scrub(stderr, options.secrets ?? []),
+            'exit',
+            scrubbed(stdout, options.secrets ?? []),
+          ),
+        );
     });
   });
 }
 
 /** Waits for the credential at most the reply timeout, and no longer than the command runs. */
-async function requestCredential(
-  context: CloneContext,
+export async function requestCredential(
+  context: Pick<CloneContext, 'requestCredential' | 'signal' | 'credentialTimeoutMs'>,
   commandId: string,
 ): Promise<GrantedCredential> {
   const timeout = AbortSignal.timeout(context.credentialTimeoutMs ?? CREDENTIAL_REPLY_TIMEOUT_MS);
