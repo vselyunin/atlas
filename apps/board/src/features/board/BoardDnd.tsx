@@ -82,11 +82,13 @@ function TaskCard({
   instructions,
   sessions,
 }: CardProps) {
+  const session = sessions?.get(task.id);
+  // The API holds the lock: a live session or an open pull request keeps the card in Working.
+  const locked = session?.locked === true;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
     id: task.id,
-    disabled,
+    disabled: disabled || locked,
   });
-  const session = sessions?.get(task.id);
   const description = session ? statusDescription(session) : null;
   const statusId = `${useId()}-status`;
   return (
@@ -101,7 +103,7 @@ function TaskCard({
         {...attributes}
         {...listeners}
         aria-label={task.title}
-        aria-disabled={undefined}
+        aria-disabled={locked || undefined}
         aria-pressed={isDragging || keyboardActive}
         aria-describedby={description ? `${statusId} ${instructions}` : instructions}
         onMouseDown={(event) => {
@@ -151,6 +153,7 @@ function TaskColumn({
   activeId,
   onCreate,
   disabled,
+  doneByMerge,
   ...cardProps
 }: {
   status: TaskStatus;
@@ -159,8 +162,12 @@ function TaskColumn({
   activeId: string | null;
   onCreate: (status: 'backlog' | 'todo') => void;
   disabled: boolean;
+  doneByMerge: boolean;
 } & Omit<CardProps, 'task' | 'keyboardActive' | 'disabled'> & { keyboardId: string | null }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `column:${status}`, disabled });
+  const { setNodeRef, isOver } = useDroppable({
+    id: `column:${status}`,
+    disabled: disabled || (doneByMerge && status === 'done'),
+  });
   const destination = target?.status === status ? target : null;
   const empty = !tasks.some((task) => task.id !== activeId);
   return (
@@ -220,6 +227,7 @@ export function BoardDnd({
   onMove,
   disabled,
   sessions,
+  doneByMerge = false,
 }: {
   tasks: Task[];
   workers: Worker[];
@@ -228,6 +236,8 @@ export function BoardDnd({
   onMove: (task: Task, status: TaskStatus, before: string | null) => void;
   disabled: boolean;
   sessions?: Sessions;
+  /** Only a merged pull request moves a card to Done, so no move into Done is offered. */
+  doneByMerge?: boolean;
 }) {
   const board = useRef<HTMLDivElement>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
@@ -310,7 +320,7 @@ export function BoardDnd({
         suppressClick.current = false;
         return;
       }
-      if (event.key !== ' ' || disabled) return;
+      if (event.key !== ' ' || disabled || sessions?.get(task.id)?.locked) return;
       event.preventDefault();
       suppressClick.current = true;
       const source = orderedTasks(tasks, task.status);
@@ -347,7 +357,7 @@ export function BoardDnd({
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const statuses = TaskStatusSchema.options;
       const next = statuses[statuses.indexOf(status) + (event.key === 'ArrowRight' ? 1 : -1)];
-      if (!next) return;
+      if (!next || (next === 'done' && doneByMerge)) return;
       status = next;
     } else index += event.key === 'ArrowDown' ? 1 : -1;
     const nextTasks = orderedTasks(tasks, status, task.id);
@@ -392,6 +402,7 @@ export function BoardDnd({
               onOpen={onOpen}
               onCreate={onCreate}
               disabled={disabled}
+              doneByMerge={doneByMerge}
               target={target}
               activeId={activeId}
               keyboardId={keyboardId}

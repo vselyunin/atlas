@@ -2,9 +2,18 @@ import { Select } from '../../components/ui/select';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { TaskResponseSchema, TaskStatusSchema, TASK_STATUS_LABELS } from '@atlas/contracts';
-import type { Task, TaskCreate, TaskChanges, Worker, Version, TaskStatus } from '@atlas/contracts';
+import type {
+  Task,
+  TaskCreate,
+  TaskChanges,
+  Worker,
+  Version,
+  TaskStatus,
+  SessionSummary,
+} from '@atlas/contracts';
 import { Dialog } from '../../components/ui/dialog';
 import { request, errorMessage } from '../../lib/api';
+import { PullRequestNote } from '../sessions/PullRequestNote';
 import { TaskSession } from '../sessions/TaskSession';
 import type { SessionMessage } from '../sessions/useTaskSession';
 import { TaskFields } from './TaskFields';
@@ -16,6 +25,8 @@ export function TaskDetails({
   onClose,
   onMove,
   moving,
+  summary,
+  doneByMerge,
 }: {
   task: Task;
   workers: Worker[];
@@ -23,6 +34,8 @@ export function TaskDetails({
   onClose: () => void;
   onMove: (task: Task, status: TaskStatus, before: string | null) => void;
   moving: boolean;
+  summary?: SessionSummary;
+  doneByMerge?: boolean;
 }) {
   const [draft, setDraft] = useState<TaskCreate>(() => ({
     title: task.title,
@@ -63,19 +76,22 @@ export function TaskDetails({
       onClose={onClose}
     >
       <TaskSession taskId={task.id} taskStatus={task.status} onInfo={setSession} />
+      <PullRequestNote summary={summary} doneByMerge={doneByMerge} />
       <label className="status-field">
         Status
         <Select
           aria-label="Status"
           value={task.status}
-          disabled={moving || mutation.isPending}
+          disabled={moving || mutation.isPending || summary?.locked === true}
           onChange={(e) => onMove(task, TaskStatusSchema.parse(e.target.value), null)}
         >
-          {TaskStatusSchema.options.map((status) => (
-            <option key={status} value={status}>
-              {TASK_STATUS_LABELS[status]}
-            </option>
-          ))}
+          {TaskStatusSchema.options
+            .filter((status) => !(doneByMerge && status === 'done' && task.status !== 'done'))
+            .map((status) => (
+              <option key={status} value={status}>
+                {TASK_STATUS_LABELS[status]}
+              </option>
+            ))}
         </Select>
       </label>
       <p className="field-note">
