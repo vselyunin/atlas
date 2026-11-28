@@ -8,10 +8,12 @@ import {
   MAX_WS_FRAME_BYTES,
   RECONNECT_INITIAL_DELAY_MS,
   RECONNECT_MAX_DELAY_MS,
+  REPOSITORY_PUSH_CAPABILITY,
 } from '@atlas/contracts';
 import type {
   ApiToWorkerMessage,
   CommandDispatch,
+  RepositoryPush,
   SessionExit,
   WorkerToApiMessage,
 } from '@atlas/contracts';
@@ -20,6 +22,7 @@ import type { Journal } from './state/journal.js';
 import { cloneRepository } from './repositories/clone.js';
 import { CredentialExchange } from './repositories/credential.js';
 import { initializeRepository } from './repositories/initialize.js';
+import { pushTaskBranch } from './repositories/push.js';
 import { SessionManager } from './sessions/manager.js';
 
 // session.sync carries at most this many exits; the oldest are dropped first.
@@ -156,6 +159,33 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
       }
     });
   };
+  // Running pushes by command ID. A push is not journalled and runs outside the command queue; its
+  // result goes only to the connection that asked for it.
+  const pushes = new Map<string, Promise<void>>();
+  const startPush = (command: RepositoryPush, from: WebSocket) => {
+    if (stopped || pushes.has(command.commandId)) return;
+    const pending = pushTaskBranch(command, {
+      root: config.root,
+      stateDir: config.stateDir,
+      gitHostUrl: config.gitHostUrl,
+      requestCredential: credentials.request,
+      signal: running.signal,
+    })
+      .then((outcome) => {
+        if (registered && socket === from)
+          send({
+            ...envelope(),
+            type: 'repository.push.result',
+            commandId: command.commandId,
+            payload: outcome,
+          });
+      })
+      .catch(() => {
+        // pushTaskBranch reports every failure as an outcome; nothing here carries Git's text.
+      })
+      .finally(() => pushes.delete(command.commandId));
+    pushes.set(command.commandId, pending);
+  };
   const open = () => {
     if (stopped) return;
     const current = new WebSocket(config.apiUrl, {
@@ -177,6 +207,7 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
             'agent.session',
             'repository.clone',
             AGENT_SESSION_STATUS_CAPABILITY,
+            REPOSITORY_PUSH_CAPABILITY,
           ],
         },
       });
@@ -214,6 +245,9 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
         } else if (message.type === 'command.dispatch') {
           if (!registered) throw new Error('Registration required');
           dispatch(message);
+        } else if (message.type === 'repository.push') {
+          if (!registered) throw new Error('Registration required');
+          startPush(message, current);
         } else if (message.type === 'credential.grant') {
           // Unknown or late grants are dropped; the token is never logged.
           if (registered) credentials.grant(message.commandId, message.payload);
@@ -262,9 +296,11 @@ export function connect(config: WorkerConfig, journal: Journal): { stop(): Promi
       stopped = true;
       clearTimeout(timer);
       clearInterval(heartbeat);
-      // End a running clone first; it reports needs_attention instead of holding up shutdown.
+      // End a running clone or push first so neither holds up shutdown; a clone reports
+      // needs_attention, a push push_interrupted.
       running.abort();
       await queue;
+      await Promise.all(pushes.values());
       sessions.stopAll();
       registered = false;
       socket?.terminate();
