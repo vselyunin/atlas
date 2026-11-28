@@ -166,7 +166,9 @@ function TaskColumn({
 } & Omit<CardProps, 'task' | 'keyboardActive' | 'disabled'> & { keyboardId: string | null }) {
   const { setNodeRef, isOver } = useDroppable({
     id: `column:${status}`,
-    disabled: disabled || (doneByMerge && status === 'done'),
+    // Only a merge puts a card in Done, but a card already there may be reordered.
+    disabled:
+      disabled || (doneByMerge && status === 'done' && !tasks.some((task) => task.id === activeId)),
   });
   const destination = target?.status === status ? target : null;
   const empty = !tasks.some((task) => task.id !== activeId);
@@ -357,7 +359,7 @@ export function BoardDnd({
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const statuses = TaskStatusSchema.options;
       const next = statuses[statuses.indexOf(status) + (event.key === 'ArrowRight' ? 1 : -1)];
-      if (!next || (next === 'done' && doneByMerge)) return;
+      if (!next || (next === 'done' && doneByMerge && task.status !== 'done')) return;
       status = next;
     } else index += event.key === 'ArrowDown' ? 1 : -1;
     const nextTasks = orderedTasks(tasks, status, task.id);
