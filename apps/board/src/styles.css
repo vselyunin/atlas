@@ -133,7 +133,7 @@ a {
   text-decoration: none;
 }
 .app-header {
-  height: 78px;
+  height: 4.875rem;
   padding: 0 42px;
   display: flex;
   align-items: center;
@@ -146,7 +146,7 @@ a {
   align-items: center;
   gap: 9px;
   font-weight: 780;
-  font-size: 28px;
+  font-size: 1.75rem;
   letter-spacing: -1.4px;
 }
 .brand-mark {
@@ -155,7 +155,7 @@ a {
   color: var(--muted);
   border-radius: 9px;
   width: 34px;
-  height: 35px;
+  height: 2.1875rem;
   display: grid;
   place-items: center;
 }
@@ -167,7 +167,7 @@ a {
 }
 .user-avatar {
   width: 31px;
-  height: 31px;
+  height: 1.9375rem;
   background: var(--subtle);
   color: var(--muted);
   border: 3px solid var(--border);
@@ -175,7 +175,7 @@ a {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
 }
 .muted {
@@ -194,7 +194,7 @@ a {
   color: var(--text);
 }
 .worker-status {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--muted);
   display: flex;
   gap: 7px;
@@ -211,7 +211,7 @@ a {
   border-radius: 7px;
   min-height: 36px;
   padding: 9px 14px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 550;
   display: inline-flex;
   align-items: center;
@@ -258,10 +258,10 @@ a {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 35px;
+  height: 2.1875rem;
 }
 .column-heading h2 {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   margin: 0;
 }
@@ -317,7 +317,7 @@ a {
   }
 }
 .count {
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted);
   padding: 2px 4px;
 }
@@ -352,7 +352,7 @@ a {
   background: var(--chip-bg);
   border-radius: 4px;
   color: var(--chip-text);
-  font-size: 9px;
+  font-size: 0.5625rem;
   padding: 3px 6px;
   letter-spacing: 0.1px;
 }
@@ -377,7 +377,7 @@ a {
   cursor: grab;
 }
 .task-title {
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.6;
   font-weight: 550;
   background: none;
@@ -390,7 +390,7 @@ a {
   overflow-wrap: anywhere;
 }
 .card-description {
-  font-size: 10px;
+  font-size: 0.625rem;
   line-height: 1.6;
   color: var(--muted);
   margin: 7px 0 0;
@@ -410,7 +410,7 @@ a {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 9px;
+  font-size: 0.5625rem;
   color: var(--muted);
   min-width: 0;
 }
@@ -422,7 +422,7 @@ a {
 }
 .avatar {
   width: 20px;
-  height: 20px;
+  height: 1.25rem;
   border-radius: 5px;
   display: grid;
   place-items: center;
@@ -439,7 +439,7 @@ a {
   gap: 3px;
   align-items: center;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 0.5625rem;
 }
 .priority.high {
   color: var(--priority-high);
@@ -460,7 +460,7 @@ a {
   border: 1px dashed var(--border);
   border-radius: 6px;
   padding: 10px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   width: 100%;
   display: flex;
   justify-content: center;
@@ -473,7 +473,7 @@ a {
   border-color: var(--border);
 }
 .column-empty {
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted);
   text-align: center;
   margin: 52px 10px;
@@ -492,7 +492,7 @@ a {
 }
 .empty-icon {
   width: 62px;
-  height: 62px;
+  height: 3.875rem;
   border-radius: 18px;
   background: var(--subtle);
   color: var(--muted);
@@ -501,21 +501,21 @@ a {
   margin-bottom: 17px;
 }
 .empty-state h2 {
-  font-size: 19px;
+  font-size: 1.1875rem;
   font-weight: 550;
   letter-spacing: -0.3px;
   margin: 0 0 10px;
 }
 .empty-state p {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.7;
   max-width: 480px;
   margin: 0 0 25px;
 }
 .loading-message {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .dialog-overlay {
   position: fixed;
@@ -573,7 +573,7 @@ a {
   align-items: center;
   gap: 8px;
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .session-summary .status-dot {
@@ -582,7 +582,7 @@ a {
 }
 .session-heading h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
 }
 .session-status {
@@ -590,7 +590,7 @@ a {
 }
 .session-status p {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .session-screen {
@@ -620,7 +620,7 @@ a {
   border-radius: 8px;
   background: var(--surface);
   color: var(--text);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-align: center;
 }
 .session-screen:focus-within {
@@ -635,12 +635,12 @@ a {
 }
 .dialog-heading h2 {
   margin: 0 0 8px;
-  font-size: 21px;
+  font-size: 1.3125rem;
   font-weight: 600;
   letter-spacing: -0.5px;
 }
 .dialog-heading p {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--muted);
   line-height: 1.6;
   margin: 0;
@@ -652,7 +652,7 @@ a {
 }
 label {
   display: block;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--muted);
   font-weight: 550;
 }
@@ -666,7 +666,7 @@ select {
   border-radius: 6px;
   padding: 10px 11px;
   background: var(--surface);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text);
   font-weight: 400;
 }
@@ -706,7 +706,7 @@ fieldset {
 }
 .field-note {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 0.625rem;
   line-height: 1.7;
   margin: 13px 0 20px;
 }
@@ -718,7 +718,7 @@ fieldset {
 .mode-options.three {
   grid-template-columns: repeat(3, 1fr);
 }
-@media (max-width: 560px) {
+@media (max-width: 35em) {
   .mode-options.three {
     grid-template-columns: 1fr;
   }
@@ -735,12 +735,12 @@ fieldset {
   background: var(--surface);
 }
 .mode strong {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 550;
   color: var(--muted);
 }
 .mode span {
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted);
 }
 .mode.active {
@@ -748,7 +748,7 @@ fieldset {
   background: var(--subtle);
 }
 .path-preview {
-  font: 10px monospace;
+  font: 0.625rem monospace;
   padding: 10px;
   border-radius: 5px;
   background: var(--subtle);
@@ -762,7 +762,7 @@ fieldset {
   background: var(--error-bg);
   border-radius: 6px;
   padding: 12px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   line-height: 1.6;
 }
 .error-banner {
@@ -777,7 +777,7 @@ fieldset {
   text-decoration: underline;
 }
 .success {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--success);
 }
 .sr-only {
@@ -806,13 +806,13 @@ fieldset {
   flex-wrap: wrap;
 }
 .brand {
-  font-size: 24px;
+  font-size: 1.5rem;
   letter-spacing: -1px;
   flex: none;
 }
 .brand-mark {
   width: 30px;
-  height: 30px;
+  height: 1.875rem;
   color: var(--text);
 }
 .project-controls {
@@ -827,7 +827,7 @@ fieldset {
   color: var(--muted);
 }
 .resource-trigger {
-  height: 36px;
+  height: 2.25rem;
   min-width: 75px;
   max-width: 200px;
   padding: 0 10px;
@@ -839,7 +839,7 @@ fieldset {
   align-items: center;
   gap: 12px;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .resource-trigger span {
   overflow: hidden;
@@ -858,13 +858,13 @@ fieldset {
   gap: 16px;
 }
 .header-right .button {
-  height: 36px;
+  height: 2.25rem;
   padding: 0 14px;
   white-space: nowrap;
 }
 .user-avatar {
   width: 36px;
-  height: 36px;
+  height: 2.25rem;
   border: 1px solid var(--border);
   outline: none;
   background: var(--subtle);
@@ -920,7 +920,7 @@ fieldset {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -957,10 +957,10 @@ fieldset {
   gap: 7px;
 }
 .user-identity strong {
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .user-identity span {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--muted);
 }
 .appearance-row {
@@ -971,7 +971,7 @@ fieldset {
   padding: 6px 10px;
 }
 .appearance-row label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 400;
 }
 .appearance-select {
@@ -980,11 +980,11 @@ fieldset {
 }
 .appearance-select select {
   appearance: none;
-  height: 30px;
+  height: 1.875rem;
   margin: 0;
   padding: 0 25px 0 9px;
   background: var(--subtle);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .appearance-select svg {
   position: absolute;
@@ -996,7 +996,7 @@ fieldset {
 .dialog-content {
   border: 1px solid var(--border);
 }
-@media (max-width: 1100px) {
+@media (max-width: 68.75em) {
   .resource-trigger {
     max-width: 145px;
   }
@@ -1006,7 +1006,7 @@ fieldset {
     padding: 3px 3px 12px;
   }
 }
-@media (max-width: 800px) {
+@media (max-width: 50em) {
   .app-header {
     padding: 12px 16px;
     gap: 12px;
@@ -1019,7 +1019,7 @@ fieldset {
     gap: 12px;
   }
   .worker-status {
-    font-size: 10px;
+    font-size: 0.625rem;
   }
   .main-content {
     padding: 16px;
@@ -1028,12 +1028,12 @@ fieldset {
     max-width: 125px;
   }
 }
-@media (max-width: 520px) {
+@media (max-width: 32.5em) {
   .app-header {
     gap: 8px;
   }
   .brand {
-    font-size: 20px;
+    font-size: 1.25rem;
   }
   .brand-mark {
     display: none;
@@ -1067,14 +1067,14 @@ fieldset {
 }
 .task-title {
   min-width: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .drag-handle {
   flex: none;
   padding: 2px;
 }
 .card-description {
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 .card-footer {
   flex-wrap: wrap;
@@ -1088,14 +1088,14 @@ fieldset {
 }
 .assignee,
 .priority {
-  font-size: 10px;
+  font-size: 0.625rem;
 }
 .type-chip {
   white-space: nowrap;
 }
 .offline-label {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 0.5625rem;
 }
 
 .task-open {
@@ -1142,7 +1142,7 @@ fieldset {
   color: var(--text);
   border: 1px solid var(--border-active);
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 0.625rem;
 }
 .empty-drop::before {
   top: 8px;
@@ -1151,7 +1151,7 @@ fieldset {
   top: 16px;
 }
 .empty-drop {
-  height: 70px;
+  height: 4.375rem;
   margin-bottom: 0;
 }
 
@@ -1188,15 +1188,15 @@ fieldset {
   border-radius: 13px;
   box-shadow: 0 22px 90px var(--shadow);
   padding: 32px;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.7;
 }
 .auth-card h1 {
-  font-size: 20px;
+  font-size: 1.25rem;
   margin: 18px 0 8px;
 }
 .auth-card h2 {
-  font-size: 14px;
+  font-size: 0.875rem;
   margin: 28px 0 6px;
 }
 .auth-brand {
@@ -1230,7 +1230,7 @@ fieldset {
   bottom: 8px;
   margin: 0;
   padding: 3px 9px;
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1260,7 +1260,7 @@ fieldset {
   gap: 26px;
 }
 .settings-sections h3 {
-  font-size: 13px;
+  font-size: 0.8125rem;
   margin: 0 0 10px;
 }
 .settings-facts {
@@ -1268,7 +1268,7 @@ fieldset {
   grid-template-columns: max-content 1fr;
   gap: 6px 16px;
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .settings-facts dt {
   color: var(--muted);
@@ -1281,7 +1281,7 @@ fieldset {
   flex-wrap: wrap;
   gap: 16px;
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .settings-links a {
   text-decoration: underline;
@@ -1293,7 +1293,7 @@ fieldset {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .member-list li {
   display: flex;
@@ -1309,10 +1309,10 @@ fieldset {
 }
 .pull-request-sentence {
   color: var(--text);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .pull-request-link {
-  font-size: 12px;
+  font-size: 0.75rem;
   margin-top: 4px;
 }
 .pull-request-link a {
