@@ -146,7 +146,7 @@ a {
   align-items: center;
   gap: 9px;
   font-weight: 780;
-  font-size: 1.75rem;
+  font-size: 1.875rem;
   letter-spacing: -1.4px;
 }
 .brand-mark {
@@ -175,7 +175,7 @@ a {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 .muted {
@@ -194,7 +194,7 @@ a {
   color: var(--text);
 }
 .worker-status {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--muted);
   display: flex;
   gap: 7px;
@@ -211,7 +211,7 @@ a {
   border-radius: 7px;
   min-height: 36px;
   padding: 9px 14px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 550;
   display: inline-flex;
   align-items: center;
@@ -261,7 +261,7 @@ a {
   height: 2.1875rem;
 }
 .column-heading h2 {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   margin: 0;
 }
@@ -317,7 +317,7 @@ a {
   }
 }
 .count {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   color: var(--muted);
   padding: 2px 4px;
 }
@@ -352,7 +352,7 @@ a {
   background: var(--chip-bg);
   border-radius: 4px;
   color: var(--chip-text);
-  font-size: 0.5625rem;
+  font-size: 0.625rem;
   padding: 3px 6px;
   letter-spacing: 0.1px;
 }
@@ -377,7 +377,7 @@ a {
   cursor: grab;
 }
 .task-title {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.6;
   font-weight: 550;
   background: none;
@@ -390,7 +390,7 @@ a {
   overflow-wrap: anywhere;
 }
 .card-description {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   line-height: 1.6;
   color: var(--muted);
   margin: 7px 0 0;
@@ -410,7 +410,7 @@ a {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.5625rem;
+  font-size: 0.625rem;
   color: var(--muted);
   min-width: 0;
 }
@@ -439,7 +439,7 @@ a {
   gap: 3px;
   align-items: center;
   color: var(--muted);
-  font-size: 0.5625rem;
+  font-size: 0.625rem;
 }
 .priority.high {
   color: var(--priority-high);
@@ -460,7 +460,7 @@ a {
   border: 1px dashed var(--border);
   border-radius: 6px;
   padding: 10px;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   width: 100%;
   display: flex;
   justify-content: center;
@@ -473,7 +473,7 @@ a {
   border-color: var(--border);
 }
 .column-empty {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   color: var(--muted);
   text-align: center;
   margin: 52px 10px;
@@ -501,21 +501,21 @@ a {
   margin-bottom: 17px;
 }
 .empty-state h2 {
-  font-size: 1.1875rem;
+  font-size: 1.3125rem;
   font-weight: 550;
   letter-spacing: -0.3px;
   margin: 0 0 10px;
 }
 .empty-state p {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.7;
   max-width: 480px;
   margin: 0 0 25px;
 }
 .loading-message {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .dialog-overlay {
   position: fixed;
@@ -573,7 +573,7 @@ a {
   align-items: center;
   gap: 8px;
   margin: 10px 0 0;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--muted);
 }
 .session-summary .status-dot {
@@ -582,7 +582,7 @@ a {
 }
 .session-heading h3 {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 600;
 }
 .session-status {
@@ -590,7 +590,7 @@ a {
 }
 .session-status p {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--muted);
 }
 .session-screen {
@@ -620,7 +620,7 @@ a {
   border-radius: 8px;
   background: var(--surface);
   color: var(--text);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   text-align: center;
 }
 .session-screen:focus-within {
@@ -635,12 +635,12 @@ a {
 }
 .dialog-heading h2 {
   margin: 0 0 8px;
-  font-size: 1.3125rem;
+  font-size: 1.4375rem;
   font-weight: 600;
   letter-spacing: -0.5px;
 }
 .dialog-heading p {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--muted);
   line-height: 1.6;
   margin: 0;
@@ -652,7 +652,7 @@ a {
 }
 label {
   display: block;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--muted);
   font-weight: 550;
 }
@@ -666,7 +666,7 @@ select {
   border-radius: 6px;
   padding: 10px 11px;
   background: var(--surface);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--text);
   font-weight: 400;
 }
@@ -706,7 +706,7 @@ fieldset {
 }
 .field-note {
   color: var(--muted);
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   line-height: 1.7;
   margin: 13px 0 20px;
 }
@@ -735,12 +735,12 @@ fieldset {
   background: var(--surface);
 }
 .mode strong {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 550;
   color: var(--muted);
 }
 .mode span {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   color: var(--muted);
 }
 .mode.active {
@@ -748,7 +748,7 @@ fieldset {
   background: var(--subtle);
 }
 .path-preview {
-  font: 0.625rem monospace;
+  font: 0.6875rem monospace;
   padding: 10px;
   border-radius: 5px;
   background: var(--subtle);
@@ -762,7 +762,7 @@ fieldset {
   background: var(--error-bg);
   border-radius: 6px;
   padding: 12px;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   line-height: 1.6;
 }
 .error-banner {
@@ -777,7 +777,7 @@ fieldset {
   text-decoration: underline;
 }
 .success {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--success);
 }
 .sr-only {
@@ -806,7 +806,7 @@ fieldset {
   flex-wrap: wrap;
 }
 .brand {
-  font-size: 1.5rem;
+  font-size: 1.625rem;
   letter-spacing: -1px;
   flex: none;
 }
@@ -839,7 +839,7 @@ fieldset {
   align-items: center;
   gap: 12px;
   justify-content: space-between;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .resource-trigger span {
   overflow: hidden;
@@ -920,7 +920,7 @@ fieldset {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 5px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -957,10 +957,10 @@ fieldset {
   gap: 7px;
 }
 .user-identity strong {
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 .user-identity span {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .appearance-row {
@@ -971,7 +971,7 @@ fieldset {
   padding: 6px 10px;
 }
 .appearance-row label {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 400;
 }
 .appearance-select {
@@ -984,7 +984,7 @@ fieldset {
   margin: 0;
   padding: 0 25px 0 9px;
   background: var(--subtle);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .appearance-select svg {
   position: absolute;
@@ -1019,7 +1019,7 @@ fieldset {
     gap: 12px;
   }
   .worker-status {
-    font-size: 0.625rem;
+    font-size: 0.6875rem;
   }
   .main-content {
     padding: 16px;
@@ -1033,7 +1033,7 @@ fieldset {
     gap: 8px;
   }
   .brand {
-    font-size: 1.25rem;
+    font-size: 1.375rem;
   }
   .brand-mark {
     display: none;
@@ -1067,14 +1067,14 @@ fieldset {
 }
 .task-title {
   min-width: 0;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 .drag-handle {
   flex: none;
   padding: 2px;
 }
 .card-description {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 .card-footer {
   flex-wrap: wrap;
@@ -1088,14 +1088,14 @@ fieldset {
 }
 .assignee,
 .priority {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
 }
 .type-chip {
   white-space: nowrap;
 }
 .offline-label {
   color: var(--muted);
-  font-size: 0.5625rem;
+  font-size: 0.625rem;
 }
 
 .task-open {
@@ -1142,7 +1142,7 @@ fieldset {
   color: var(--text);
   border: 1px solid var(--border-active);
   border-radius: 4px;
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
 }
 .empty-drop::before {
   top: 8px;
@@ -1188,15 +1188,15 @@ fieldset {
   border-radius: 13px;
   box-shadow: 0 22px 90px var(--shadow);
   padding: 32px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   line-height: 1.7;
 }
 .auth-card h1 {
-  font-size: 1.25rem;
+  font-size: 1.375rem;
   margin: 18px 0 8px;
 }
 .auth-card h2 {
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   margin: 28px 0 6px;
 }
 .auth-brand {
@@ -1230,7 +1230,7 @@ fieldset {
   bottom: 8px;
   margin: 0;
   padding: 3px 9px;
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   color: var(--muted);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1260,7 +1260,7 @@ fieldset {
   gap: 26px;
 }
 .settings-sections h3 {
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   margin: 0 0 10px;
 }
 .settings-facts {
@@ -1268,7 +1268,7 @@ fieldset {
   grid-template-columns: max-content 1fr;
   gap: 6px 16px;
   margin: 0 0 10px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .settings-facts dt {
   color: var(--muted);
@@ -1281,7 +1281,7 @@ fieldset {
   flex-wrap: wrap;
   gap: 16px;
   margin: 0;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .settings-links a {
   text-decoration: underline;
@@ -1293,7 +1293,7 @@ fieldset {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .member-list li {
   display: flex;
@@ -1309,10 +1309,10 @@ fieldset {
 }
 .pull-request-sentence {
   color: var(--text);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
 }
 .pull-request-link {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   margin-top: 4px;
 }
 .pull-request-link a {
