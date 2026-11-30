@@ -5,6 +5,7 @@ import { useAuthState } from './lib/auth';
 import { UserMenu } from './features/auth/UserMenu';
 import { useProjects, useVersions, useTasks, useSessions, useWorkers } from './lib/queries';
 import { errorMessage } from './lib/api';
+import { readSelection, saveProject, saveVersion } from './lib/selection';
 import { BoardDnd } from './features/board/BoardDnd';
 import { useTaskMove } from './features/board/useTaskMove';
 import { useMergedRefresh } from './features/board/useMergedRefresh';
@@ -16,8 +17,9 @@ import { TaskDetails } from './features/tasks/TaskDetails';
 import { BoardHeader } from './features/layout/BoardHeader';
 
 export function App() {
-  const [projectId, setProjectId] = useState('');
-  const [versionId, setVersionId] = useState('');
+  const [saved] = useState(readSelection);
+  const [projectId, setProjectId] = useState(saved.projectId);
+  const [versionId, setVersionId] = useState(saved.versions[saved.projectId] ?? '');
   const [dialog, setDialog] = useState<'project' | 'version' | 'task' | null>(null);
   const [creationStatus, setCreationStatus] = useState<'backlog' | 'todo'>('backlog');
   const createTask = (status: 'backlog' | 'todo' = 'backlog') => {
@@ -52,9 +54,14 @@ export function App() {
   const close = () => setDialog(null);
   const selectProject = (id: string) => {
     setProjectId(id);
-    setVersionId('');
+    setVersionId(readSelection().versions[id] ?? '');
+    saveProject(id);
     setSelectedId(null);
     move.reset();
+  };
+  const selectVersion = (id: string) => {
+    setVersionId(id);
+    if (project) saveVersion(project.id, id);
   };
   const online = workerItems.filter(
     (worker) => worker.kind === 'atlas' && worker.availability === 'online',
@@ -76,7 +83,7 @@ export function App() {
         }
         onSelectProject={selectProject}
         onSelectVersion={(id) => {
-          setVersionId(id);
+          selectVersion(id);
           setSelectedId(null);
         }}
         onCreateProject={() => setDialog('project')}
@@ -154,7 +161,7 @@ export function App() {
         <CreateProjectDialog workers={workerItems} onClose={close} onCreated={selectProject} />
       )}
       {dialog === 'version' && project && (
-        <CreateVersionDialog projectId={project.id} onClose={close} onCreated={setVersionId} />
+        <CreateVersionDialog projectId={project.id} onClose={close} onCreated={selectVersion} />
       )}
       {dialog === 'task' && project && version && (
         <CreateTaskDialog
