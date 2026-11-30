@@ -34,7 +34,7 @@ const STATE_LABELS: Readonly<Record<SessionState, string>> = {
 // scales with the system text size.
 function terminalFontSize() {
   const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  return Math.round(14 * (Number.isFinite(root) && root > 0 ? root / 16 : 1));
+  return Math.round(15 * (Number.isFinite(root) && root > 0 ? root / 16 : 1));
 }
 
 function terminalTheme() {
