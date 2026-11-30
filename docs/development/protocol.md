@@ -344,7 +344,7 @@ The API derives one status for a task from its session's state, its activity and
 
 `since` is the API's clock time of the last change of the status, `null` when the status is `none`; a refused start with no session has one. `message` carries the refusal's text, an exit message or an error detail code, and is never the agent's output or last message. A session with `exitCode` `null` and a message (a failed start, a lost session) is a problem; one with exit code 0 is `ended`.
 
-`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since,pullRequest?,locked?}[], doneByMerge?}` for the tasks of that version that have a session or a refused start, and, in a project with [task pull requests](#task-pull-requests), for every task whose status is not `none`; the other tasks are left out. `pullRequest`, `locked` and `doneByMerge` are described below. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
+`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since,pullRequest?,locked?,createdBaseBranch?}[], doneByMerge?}` for the tasks of that version that have a session or a refused start, and, in a project with [task pull requests](#task-pull-requests), for every task whose status is not `none`; the other tasks are left out. `pullRequest`, `locked` and `doneByMerge` are described below. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
 
 ## Task pull requests
 
@@ -354,11 +354,11 @@ When an agent ends a turn with new commits on its task branch, the Worker report
 
 Three Worker socket messages, with the usual envelope:
 
-| Direction    | Type                     | `commandId` | Payload                                                                                       |
-| ------------ | ------------------------ | ----------- | --------------------------------------------------------------------------------------------- |
-| Worker → API | `session.work`           | none        | `{sessionId,head,ahead}`                                                                      |
-| API → Worker | `repository.push`        | required    | `{projectId,relativePath,branch,expectedHead,lastPushedHead}` and optionally `baseBranch`     |
-| Worker → API | `repository.push.result` | required    | `{status:"succeeded",head}` or `{status:"failed",code}`; `code` from [the list](#error-codes) |
+| Direction    | Type                     | `commandId` | Payload                                                                                                          |
+| ------------ | ------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| Worker → API | `session.work`           | none        | `{sessionId,head,ahead}`                                                                                         |
+| API → Worker | `repository.push`        | required    | `{projectId,relativePath,branch,expectedHead,lastPushedHead}` and optionally `baseBranch`                        |
+| Worker → API | `repository.push.result` | required    | `{status:"succeeded",head,createdBaseBranch?}` or `{status:"failed",code}`; `code` from [the list](#error-codes) |
 
 None of them is journalled, acknowledged or replayed, and none is a `command.dispatch`: a push is not a row in `operations`, gets no `command.accepted` or `command.result_ack`, and a command result could not carry the pushed commit. All payloads are strict and carry no text from the agent: no prompt, output, last message, file name or diff, and no token.
 
@@ -447,6 +447,7 @@ A repository that is empty on GitHub has no branch a pull request could target. 
 - `repository.push` carries `baseBranch`, the stored default branch, when nothing was pushed for the task yet or the task's stored failure is `no_base_branch`, and only when it is a plain branch name. Later pushes do not carry it.
 - With `baseBranch` set, the Worker reads, as files, the commit the checkout holds for that branch, or for the branch the checkout's `HEAD` names when it has no branch of that name. If that is a commit contained in `expectedHead`, it asks the host with one `git ls-remote --heads` for its branches. It goes on only when the host has no branch of its own: none at all (an empty repository) or only branches under `atlas/` (only Atlas has pushed there). A repository with any other branch is left alone, and so is one whose list of branches is too long to be read whole (about 60 kB). Tags do not count. The Worker then pushes the commit with `--force-with-lease=refs/heads/<baseBranch>:`, which succeeds only while the branch still does not exist. Then it pushes the task branch as usual.
 - The base branch is never moved or overwritten, and it never publishes a commit the task push would not: a base commit outside the task branch is not pushed. A refusal by Git in this part is ignored and each of its steps is limited to 20 seconds, taken off the 5 minutes of the task push; the result of the push is otherwise that of the task branch alone. A step that runs out of time or is interrupted fails the push with `push_timeout` or `push_interrupted`.
+- A push that created the base branch says so: its `repository.push.result` carries `createdBaseBranch`, the branch name. The API stores it for the task (table `task_base_branches`) and the task's summary in the sessions list carries `createdBaseBranch` from then on, while the project is linked to the same repository. The Board shows "Atlas created the branch `<name>` on GitHub." in the task's details, for as long as the task exists. The note is best effort: when the base branch was created but the task push of the same command failed, or its result never reached the API, the branch exists and no task says so.
 - Both requests use the push's own token and the same private Git folder. The API's grant is unchanged: Contents write on the one repository.
 
 The base branch stays missing when the default branch's name is not plain, the checkout's `HEAD` is detached or its base commit is not part of the task branch, the repository has other branches, or GitHub refuses the new branch (a ruleset, for example). The pull request step then keeps failing with `no_base_branch` until the branch exists on GitHub. A task that already failed this way gets no new push until the agent reports a new commit, because its branch is already on GitHub: commit again in the task, or push the base branch by hand.
@@ -454,6 +455,7 @@ The base branch stays missing when the default branch's name is not plain, the c
 ### Compatibility
 
 - `baseBranch` in `session.start` and `repository.push` is new and both payloads are strict, so a Worker built before it rejects a message that carries it and closes its connection (1008). The API sends the field to every Worker, with no capability for it: update the Worker together with the API.
+- `createdBaseBranch` in `repository.push.result` and in the sessions list is new and both are strict: an API built before it rejects such a result, and a Board built before it rejects such a list. Migration `0003_task_base_branches` adds the table; existing rows are untouched.
 - The fifth capability list is new; an older API refuses such a Worker's registration, so update the API first.
 - A newer API never sends `repository.push` to a Worker without the capability and does not expect `session.work` from it. Its projects are not enabled: no push, no pull request, no lock and no new summary fields, as before.
 - `session.work`, `repository.push` and `repository.push.result` are new; the credential messages are reused unchanged.

@@ -53,7 +53,8 @@ export interface PushContext {
 }
 
 export type PushOutcome =
-  { status: 'succeeded'; head: string } | { status: 'failed'; code: TaskWorkErrorCode };
+  | { status: 'succeeded'; head: string; createdBaseBranch?: string }
+  | { status: 'failed'; code: TaskWorkErrorCode };
 
 const failed = (code: TaskWorkErrorCode): PushOutcome => ({ status: 'failed', code });
 
@@ -294,24 +295,30 @@ export async function pushTaskBranch(
       );
 
     const started = Date.now();
-    if (baseBranch !== undefined && isBaseBranchName(baseBranch)) {
-      await createMissingBase(baseBranch, address);
-    }
+    const created =
+      baseBranch !== undefined &&
+      isBaseBranchName(baseBranch) &&
+      (await createMissingBase(baseBranch, address));
     const lease =
       lastPushedHead === null ? [] : [`--force-with-lease=refs/heads/${branch}:${lastPushedHead}`];
     await push(
       [...lease, '--', address.href, `${expectedHead}:refs/heads/${branch}`],
       Math.max(1_000, PUSH_TIME_LIMIT_MS - (Date.now() - started)),
     );
-    return { status: 'succeeded', head: expectedHead };
+    return {
+      status: 'succeeded',
+      head: expectedHead,
+      ...(created ? { createdBaseBranch: baseBranch } : {}),
+    };
 
     // Creates the base branch on a host that has no branch of its own: an empty repository, or one
     // that so far only got task branches from Atlas. A repository with other branches is left
     // alone, also when the named one is missing there. A refusal by Git is left alone too: the
-    // host then has the branch after all, or the task push fails for the same reason.
-    async function createMissingBase(base: string, host: URL): Promise<void> {
+    // host then has the branch after all, or the task push fails for the same reason. The answer
+    // is whether this push created the branch.
+    async function createMissingBase(base: string, host: URL): Promise<boolean> {
       const tip = await localBaseTip(commonDir, base);
-      if (tip === null) return;
+      if (tip === null) return false;
       const refused = (error: unknown) => {
         if (error instanceof GitFailure && error.reason === 'exit') return null;
         throw error;
@@ -323,7 +330,7 @@ export async function pushTaskBranch(
         withConfig(localConfig, ['--git-dir', pushGitDir, 'cat-file', '-t', tip]),
         local,
       ).catch(refused);
-      if (kind?.trim() !== 'commit') return;
+      if (kind?.trim() !== 'commit') return false;
       const contained = await runGit(
         git,
         withConfig(localConfig, [
@@ -336,7 +343,7 @@ export async function pushTaskBranch(
         ]),
         local,
       ).catch(refused);
-      if (contained === null) return;
+      if (contained === null) return false;
       const listed = await runGit(
         git,
         withConfig(networkConfig(host, pushGitDir), [
@@ -350,16 +357,24 @@ export async function pushTaskBranch(
         { ...network, timeoutMs: BASE_TIME_LIMIT_MS },
       ).catch(refused);
       // A listing this long may have been cut by the output limit, so it proves nothing.
-      if (listed === null || listed.length >= LISTING_LIMIT) return;
+      if (listed === null || listed.length >= LISTING_LIMIT) return false;
       // Any branch outside `atlas/` is the host's own: the base branch itself, or a repository
       // that is not empty. A line that is cut short counts as one too.
       const lines = listed.split('\n').filter((line) => line !== '');
-      if (lines.some((line) => !/^[0-9a-f]{40,64}\trefs\/heads\/atlas\/\S+$/.test(line))) return;
+      if (lines.some((line) => !/^[0-9a-f]{40,64}\trefs\/heads\/atlas\/\S+$/.test(line)))
+        return false;
       // The empty lease lets the push through only while the host still has no such branch.
-      await push(
+      const pushed = await push(
         [`--force-with-lease=refs/heads/${base}:`, '--', host.href, `${tip}:refs/heads/${base}`],
         BASE_TIME_LIMIT_MS,
       ).catch(refused);
+      // Git's own line for a new ref; an "up to date" answer means someone else made the branch.
+      return (
+        pushed !== null &&
+        pushed
+          .split('\n')
+          .some((line) => line.startsWith('*\t') && line.includes(`:refs/heads/${base}\t`))
+      );
     }
   }
 }

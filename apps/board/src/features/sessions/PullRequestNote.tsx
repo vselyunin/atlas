@@ -35,7 +35,8 @@ export function PullRequestNote({
     doneByMerge && !summary?.locked && pullRequest?.state !== 'merged'
       ? 'This card moves to Done when its pull request is merged.'
       : null;
-  if (!sentence && !pullRequest && !lock && !mergeNote) return null;
+  const createdBase = summary?.createdBaseBranch;
+  if (!sentence && !pullRequest && !lock && !mergeNote && !createdBase) return null;
   return (
     <div className="pull-request-note">
       {sentence && <p className="pull-request-sentence">{sentence}</p>}
@@ -44,6 +45,11 @@ export function PullRequestNote({
           <a href={pullRequest.url} target="_blank" rel="noreferrer">
             Pull request #{pullRequest.number}
           </a>
+        </p>
+      )}
+      {createdBase && (
+        <p className="field-note">
+          Atlas created the branch <code>{createdBase}</code> on GitHub.
         </p>
       )}
       {lock && <p className="field-note">{lock}</p>}

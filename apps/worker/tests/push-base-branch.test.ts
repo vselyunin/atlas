@@ -184,6 +184,7 @@ describe('a host without the base branch', () => {
     expect(await pushTaskBranch(command('empty', key, head, 'main'), context(EMPTY))).toEqual({
       status: 'succeeded',
       head,
+      createdBaseBranch: 'main',
     });
 
     expect(await remoteRefs(server, TOKEN, EMPTY)).toEqual({

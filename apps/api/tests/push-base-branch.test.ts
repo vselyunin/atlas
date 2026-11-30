@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SessionListResponseSchema, versionSessionsPath } from '@atlas/contracts';
 import { resetStandIn } from './support/clone-api.js';
 import type { FakeWorker } from './support/fake-worker.js';
 import { startGithubWithPulls } from './support/github-pulls.js';
@@ -87,6 +88,29 @@ describe('naming the base branch to the Worker', { timeout: 30_000 }, () => {
     const later = await nextPush(fake);
 
     expect(later.payload.baseBranch).toBe('main');
+  });
+
+  it('tells the Board which task created the base branch', async () => {
+    const fake = await worker();
+    const { projectId, task, addTask } = await linkedTask(api, fake);
+    const other = await addTask();
+    reportWork(fake, task.id, commit('a'));
+    const push = await nextPush(fake);
+
+    fake.send({
+      type: 'repository.push.result',
+      commandId: push.commandId,
+      payload: { status: 'succeeded', head: commit('a'), createdBaseBranch: 'main' },
+    });
+    await until(() => workRow(api, task.id)?.prNumber != null, 'The pull request');
+
+    const response = await api.app.inject({
+      url: versionSessionsPath(projectId, task.versionId),
+      headers: { cookie: api.owner },
+    });
+    const { items } = SessionListResponseSchema.parse(response.json<unknown>());
+    expect(items.find((item) => item.taskId === task.id)?.createdBaseBranch).toBe('main');
+    expect(items.find((item) => item.taskId === other.id)).not.toHaveProperty('createdBaseBranch');
   });
 
   it('names none when the default branch is not a plain name', async () => {

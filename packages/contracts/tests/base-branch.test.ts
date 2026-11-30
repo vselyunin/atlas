@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RepositoryPushResultSchema,
   RepositoryPushSchema,
   SessionStartPayloadSchema,
   isBaseBranchName,
   makeRepositoryPushFixture,
+  makeRepositoryPushResultFixture,
 } from '../src/index.js';
 
 const start = {
@@ -65,5 +67,17 @@ describe('the base branch name', () => {
       RepositoryPushSchema.safeParse({ ...push, payload: { ...push.payload, baseBranch } });
     expect(withBase('main').success).toBe(true);
     expect(withBase('atlas/task-1').success).toBe(false);
+  });
+
+  it('is optional in a succeeded push result and checked when present', () => {
+    const result = makeRepositoryPushResultFixture();
+    expect(result.payload).not.toHaveProperty('createdBaseBranch');
+    const withCreated = (createdBaseBranch: string) =>
+      RepositoryPushResultSchema.safeParse({
+        ...result,
+        payload: { ...result.payload, createdBaseBranch },
+      });
+    expect(withCreated('main').success).toBe(true);
+    expect(withCreated('atlas/task-1').success).toBe(false);
   });
 });

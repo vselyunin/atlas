@@ -289,7 +289,12 @@ export const RepositoryPushResultSchema = z.strictObject({
   ...commandEnvelope,
   type: z.literal('repository.push.result'),
   payload: z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('succeeded'), head: CommitIdSchema }),
+    z.strictObject({
+      status: z.literal('succeeded'),
+      head: CommitIdSchema,
+      // The base branch this push created on the host, when it did.
+      createdBaseBranch: BaseBranchSchema.optional(),
+    }),
     z.strictObject({ status: z.literal('failed'), code: TaskWorkErrorCodeSchema }),
   ]),
 });

@@ -161,6 +161,8 @@ export const SessionSummarySchema = z.strictObject({
   since: TimestampSchema.nullable(),
   pullRequest: PullRequestSummarySchema.optional(),
   locked: z.literal(true).optional(),
+  // The base branch Atlas created on GitHub with a push of this task.
+  createdBaseBranch: BaseBranchSchema.optional(),
 });
 
 export const SessionListResponseSchema = z.strictObject({

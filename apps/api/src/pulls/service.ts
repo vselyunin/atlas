@@ -26,6 +26,7 @@ import { ApiError } from '../http/errors.js';
 import type { WorkView } from '../sessions/status.js';
 import { moveTaskToDone } from '../tasks/service.js';
 import type { WorkerRegistry } from '../workers/registry.js';
+import { createdBaseBranch, recordCreatedBaseBranch } from './store.js';
 import type { TaskWorkRow, TaskWorkStore } from './store.js';
 
 export type PullTimers = { every(callback: () => void, ms: number): { clear(): void } };
@@ -221,7 +222,9 @@ export class TaskPullRequests {
       };
     }
     const { prNumber, prUrl, prState } = row;
+    const created = createdBaseBranch(this.options.context, taskId, row.repositoryId);
     return {
+      ...(created === undefined ? {} : { createdBaseBranch: created }),
       pending: row.pendingCommandId !== null || wantsPush(row) || needsPullRequest(row),
       errorCode: row.errorCode,
       errorStage: errorStage(row.errorCode),
@@ -321,6 +324,14 @@ export class TaskPullRequests {
     void this.options.broker.release(commandId);
     const { store } = this.options;
     if (payload.status === 'succeeded') {
+      if (payload.createdBaseBranch !== undefined) {
+        recordCreatedBaseBranch(
+          this.options.context,
+          row.taskId,
+          row.repositoryId,
+          payload.createdBaseBranch,
+        );
+      }
       store.upsert(row.taskId, row.repositoryId, {
         ...NO_PENDING,
         pushedHead: payload.head,
