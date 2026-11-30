@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SessionListResponseSchema, versionSessionsPath } from '@atlas/contracts';
-import { resetStandIn } from './support/clone-api.js';
+import { REPOSITORY, resetStandIn } from './support/clone-api.js';
 import type { FakeWorker } from './support/fake-worker.js';
 import { startGithubWithPulls } from './support/github-pulls.js';
 import { until, workRow } from './support/pull-flow.js';
@@ -111,6 +111,44 @@ describe('naming the base branch to the Worker', { timeout: 30_000 }, () => {
     const { items } = SessionListResponseSchema.parse(response.json<unknown>());
     expect(items.find((item) => item.taskId === task.id)?.createdBaseBranch).toBe('main');
     expect(items.find((item) => item.taskId === other.id)).not.toHaveProperty('createdBaseBranch');
+  });
+
+  it('no longer says so once the project is linked to another repository', async () => {
+    const other = { ...REPOSITORY, id: 502, fullName: 'octo-org/other' };
+    github.state.repositories.push(other);
+    const fake = await worker();
+    const { projectId, task } = await linkedTask(api, fake);
+    reportWork(fake, task.id, commit('a'));
+    const push = await nextPush(fake);
+    fake.send({
+      type: 'repository.push.result',
+      commandId: push.commandId,
+      payload: { status: 'succeeded', head: commit('a'), createdBaseBranch: 'main' },
+    });
+    await until(() => workRow(api, task.id)?.prNumber != null, 'The pull request');
+
+    const link = `/api/v1/projects/${projectId}/github-link`;
+    const headers = { cookie: api.owner };
+    await api.app.inject({ method: 'DELETE', url: link, headers, payload: {} });
+    const relinked = await api.app.inject({
+      method: 'POST',
+      url: link,
+      headers,
+      payload: { repositoryId: other.id },
+    });
+    expect(relinked.statusCode).toBe(201);
+    // A new report makes the task's row again, for the new repository.
+    reportWork(fake, task.id, commit('b'), 2);
+    await nextPush(fake);
+
+    const response = await api.app.inject({
+      url: versionSessionsPath(projectId, task.versionId),
+      headers,
+    });
+    const { items } = SessionListResponseSchema.parse(response.json<unknown>());
+    const item = items.find((entry) => entry.taskId === task.id);
+    expect(item).toBeDefined();
+    expect(item).not.toHaveProperty('createdBaseBranch');
   });
 
   it('names none when the default branch is not a plain name', async () => {

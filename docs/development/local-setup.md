@@ -331,8 +331,8 @@ a token the Worker cannot use fails with `invalid_credential`.
 ### Credentials
 
 - The API gives a Worker a token for one command: one repository, read-only Contents for a clone
-  and Contents write for a push of one task branch and, in an empty repository, its missing
-  base branch (see "Task pull requests"), with the lifetime
+  and Contents write for a push of one task branch and, in a repository with no branch of its own, its
+  missing base branch (see "Task pull requests"), with the lifetime
   GitHub sets (up to one hour). The token is never inside the command. The rest of this list
   describes a clone; a push token is held for 6 minutes instead of 61. The Worker asks
   for it when it is about to run Git, over the Worker socket, and the API answers only for a

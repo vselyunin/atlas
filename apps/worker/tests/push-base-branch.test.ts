@@ -275,6 +275,81 @@ describe('a host without the base branch', () => {
   });
 });
 
+// A Git that runs `body` when one of its arguments matches the shell pattern, and the real Git
+// otherwise.
+async function gitExcept(pattern: string, body: string): Promise<string> {
+  const stub = join(directory, `git-${randomUUID()}`);
+  await writeFile(
+    stub,
+    [
+      '#!/bin/sh',
+      'for arg in "$@"; do',
+      `  case "$arg" in ${pattern}) ${body} ;; esac`,
+      'done',
+      'exec git "$@"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return stub;
+}
+
+describe('a base branch step that does not work', () => {
+  async function firstPush() {
+    const repo = await emptyCheckout('empty');
+    const { key, worktree } = await startTask(repo, 'empty', 'main');
+    const head = await agentCommit(worktree, 'one.txt');
+    return { key, head };
+  }
+
+  it('pushes the task branch alone when the host does not list its branches', async () => {
+    const { key, head } = await firstPush();
+    const git = await gitExcept('ls-remote', 'exit 128');
+
+    expect(
+      await pushTaskBranch(command('empty', key, head, 'main'), { ...context(EMPTY), git }),
+    ).toEqual({ status: 'succeeded', head });
+
+    expect(Object.keys(await remoteRefs(server, TOKEN, EMPTY))).toEqual([
+      `refs/heads/atlas/task-${key}`,
+    ]);
+  });
+
+  it('reports no created branch when the host refuses it', async () => {
+    const { key, head } = await firstPush();
+    // The branch appeared after the list was read: Git refuses the lease.
+    const git = await gitExcept(
+      '*:refs/heads/main',
+      `printf '!\\t%s\\t[rejected] (stale info)\\n' "$arg"; exit 1`,
+    );
+
+    expect(
+      await pushTaskBranch(command('empty', key, head, 'main'), { ...context(EMPTY), git }),
+    ).toEqual({ status: 'succeeded', head });
+
+    expect(Object.keys(await remoteRefs(server, TOKEN, EMPTY))).toEqual([
+      `refs/heads/atlas/task-${key}`,
+    ]);
+  });
+
+  it('fails the push when it is interrupted', async () => {
+    const { key, head } = await firstPush();
+    const git = await gitExcept('ls-remote', 'sleep 5');
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 1_000);
+
+    expect(
+      await pushTaskBranch(command('empty', key, head, 'main'), {
+        ...context(EMPTY),
+        git,
+        signal: stop.signal,
+      }),
+    ).toEqual({ status: 'failed', code: 'push_interrupted' });
+
+    expect(await remoteRefs(server, TOKEN, EMPTY)).toEqual({});
+  });
+});
+
 describe('a host that has the base branch', () => {
   it('leaves it alone and sends one push', async () => {
     const repo = join(root, 'filled');
