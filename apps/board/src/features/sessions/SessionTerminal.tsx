@@ -30,6 +30,13 @@ const STATE_LABELS: Readonly<Record<SessionState, string>> = {
   exited: 'Ended',
 };
 
+// The terminal takes its size in pixels, so follow the root font size, which the browser
+// scales with the system text size.
+function terminalFontSize() {
+  const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Math.round(15 * (Number.isFinite(root) && root > 0 ? root / 16 : 1));
+}
+
 function terminalTheme() {
   const styles = getComputedStyle(document.documentElement);
   const color = (name: string) => styles.getPropertyValue(name).trim();
@@ -54,7 +61,7 @@ export default function SessionTerminal({ taskId }: { taskId: string }) {
     if (!element) return;
     const terminal = new Terminal({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: terminalFontSize(),
       scrollback: 5_000,
       theme: terminalTheme(),
     });
