@@ -18,7 +18,7 @@ import {
   SessionStartedPayloadSchema,
   SessionStopPayloadSchema,
 } from './sessions.js';
-import { GithubFullNameSchema } from './github.js';
+import { BaseBranchSchema, GithubFullNameSchema } from './github.js';
 import {
   AGENT_SESSION_CAPABILITY,
   AGENT_SESSION_STATUS_CAPABILITY,
@@ -279,6 +279,9 @@ export const RepositoryPushSchema = z.strictObject({
     branch: z.string().regex(TASK_BRANCH_PATTERN),
     expectedHead: CommitIdSchema,
     lastPushedHead: CommitIdSchema.nullable(),
+    // Set when the host may have no base branch yet: the Worker then also creates it there, at a
+    // commit the task branch already contains, if the host has no branch of that name.
+    baseBranch: BaseBranchSchema.optional(),
   }),
 });
 

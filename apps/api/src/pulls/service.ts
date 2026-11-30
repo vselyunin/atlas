@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { PROTOCOL_VERSION, REPOSITORY_PUSH_CAPABILITY, taskBranchName } from '@atlas/contracts';
+import {
+  PROTOCOL_VERSION,
+  REPOSITORY_PUSH_CAPABILITY,
+  isBaseBranchName,
+  taskBranchName,
+} from '@atlas/contracts';
 import type {
   RepositoryPushResult,
   SessionWork,
@@ -428,6 +433,14 @@ export class TaskPullRequests {
     // diverged branch is refused again as `remote_changed`, with the growing back-off.
     const plain = !useLost && row.errorCode === 'remote_changed' && row.prState !== 'open';
     const lastPushedHead = useLost ? row.lostHead : plain ? null : row.pushedHead;
+    // The host may have no base branch yet when nothing was pushed for the task, or when it just
+    // refused the pull request's base: the Worker then creates it if it is missing.
+    const { defaultBranch } = enabled.link;
+    const baseBranch =
+      (row.pushedHead === null || row.errorCode === 'no_base_branch') &&
+      isBaseBranchName(defaultBranch)
+        ? defaultBranch
+        : undefined;
     store.upsert(row.taskId, row.repositoryId, {
       pendingCommandId: commandId,
       pendingWorkerId: enabled.workerId,
@@ -447,6 +460,7 @@ export class TaskPullRequests {
         branch: taskBranchName(row.taskId),
         expectedHead: row.reportedHead,
         lastPushedHead,
+        ...(baseBranch === undefined ? {} : { baseBranch }),
       },
     });
     if (sent) {

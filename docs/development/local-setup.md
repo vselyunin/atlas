@@ -331,7 +331,8 @@ a token the Worker cannot use fails with `invalid_credential`.
 ### Credentials
 
 - The API gives a Worker a token for one command: one repository, read-only Contents for a clone
-  and Contents write for a push of one task branch (see "Task pull requests"), with the lifetime
+  and Contents write for a push of one task branch and, in an empty repository, its missing
+  base branch (see "Task pull requests"), with the lifetime
   GitHub sets (up to one hour). The token is never inside the command. The rest of this list
   describes a clone; a push token is held for 6 minutes instead of 61. The Worker asks
   for it when it is about to run Git, over the Worker socket, and the API answers only for a
@@ -552,8 +553,15 @@ the session's end, or the next time the Worker connects.
   Workflows right; the task shows "Push failed: GitHub refused the push".
 - A task branch starts from the project checkout's `HEAD`. If the checkout has commits of yours
   that are not on GitHub, or is on another branch, the pull request contains them. If the
-  repository was cloned empty, GitHub has no base branch and the pull request fails until one
-  exists.
+  repository was cloned empty, Atlas makes the first, empty commit on the default branch GitHub
+  reports and the first push of a task also creates that branch on GitHub, so the pull request
+  has a base. A checkout whose first commit Atlas made earlier keeps its local branch name
+  (for example `master`); GitHub still gets the default branch name. The pull request fails
+  with "the repository has no base branch yet" when Atlas could not add it: the default
+  branch has an unusual name, the checkout's base commit is not part of the task branch, the
+  repository on GitHub already has other branches, or GitHub refuses the new branch. Push the
+  base branch yourself then. A task that already shows this failure retries only its pull
+  request, so it needs the branch on GitHub or a new commit from the agent.
 - The project checkout is not updated after a merge, so later tasks still branch from the old
   `HEAD` until you pull.
 - An agent can write every `refs/heads/atlas/*` of its project, so one task's agent can move

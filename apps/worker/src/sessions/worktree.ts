@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { isBaseBranchName } from '@atlas/contracts';
 import type { SessionStartPayload } from '@atlas/contracts';
 
 import { childEnvironment } from '../git-environment.js';
@@ -83,6 +84,17 @@ export async function ensureWorktree(
   }
   if (!(await succeeds(git(repository, ['rev-parse', '--verify', '--quiet', 'HEAD'])))) {
     // A worktree needs a commit to branch from; Atlas-initialized repositories start empty.
+    // Put it on the linked repository's default branch when the API names one, so the checkout
+    // and the host agree on the name; an empty clone cannot tell the name by itself. Only in a
+    // repository with no ref at all: an unborn HEAD next to other branches is the user's own.
+    const base = payload.baseBranch;
+    if (
+      base !== undefined &&
+      isBaseBranchName(base) &&
+      (await git(repository, ['for-each-ref', '--count=1', '--format=%(refname)'])) === ''
+    ) {
+      await git(repository, ['symbolic-ref', 'HEAD', `refs/heads/${base}`]);
+    }
     // Build an empty root commit directly so the user's index and hooks are left alone.
     const tree = await git(repository, ['hash-object', '-w', '-t', 'tree', '/dev/null']);
     const commit = await git(repository, [

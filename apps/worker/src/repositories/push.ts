@@ -1,6 +1,6 @@
-import { chmod, lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { CommitIdSchema, TASK_BRANCH_PATTERN } from '@atlas/contracts';
+import { CommitIdSchema, TASK_BRANCH_PATTERN, isBaseBranchName } from '@atlas/contracts';
 import type { RepositoryPush, TaskWorkErrorCode } from '@atlas/contracts';
 import { alternatesEntry, readTaskTip } from '../sessions/objects.js';
 import { requireLinkedWorktree } from '../sessions/worktree.js';
@@ -24,10 +24,17 @@ import { resolveTarget } from './paths.js';
 // read as files. The network process runs from a private, empty Git folder in the Worker's state
 // directory that borrows the project's objects through GIT_ALTERNATE_OBJECT_DIRECTORIES, so the
 // checkout's config (address rewrites, hooks, helpers) is never read. The token lives in memory
-// and in the environment of that one process only. A push is never journalled.
+// and in the environment of the network processes only. A push is never journalled.
+//
+// When the API names a base branch, the Worker first asks the host whether it has any branch of
+// its own and, if not, creates the base branch at the checkout's own base commit. That commit must
+// already be part of the task branch, so the base branch publishes nothing the task push would not.
 
 export const PUSH_TIME_LIMIT_MS = 5 * 60_000;
 const LOCAL_TIME_LIMIT_MS = 60_000;
+// Each step that creates a missing base branch. The time they use is taken off the task push's
+// limit, so a push still ends before the API's deadline.
+const BASE_TIME_LIMIT_MS = 20_000;
 const BRANCH_PREFIX = 'atlas/task-';
 const PUSH_FOLDER = 'push-git';
 
@@ -134,6 +141,33 @@ function gitFailureCode(error: unknown): TaskWorkErrorCode {
   return 'git_failed';
 }
 
+// The commit the checkout holds for the base branch, read as files: its branch of that name or,
+// only in a checkout that has no such branch (its first branch got another name), the branch its
+// HEAD names.
+async function localBaseTip(commonDir: string, baseBranch: string): Promise<string | null> {
+  const tip = (branch: string) =>
+    readTaskTip({
+      path: commonDir,
+      branch,
+      gitDir: commonDir,
+      commonDir,
+      objectDir: join(commonDir, 'objects'),
+    }).catch(() => null);
+  const refName = `refs/heads/${baseBranch}`;
+  const loose = await lstat(join(commonDir, ...refName.split('/'))).then(
+    () => true,
+    () => false,
+  );
+  const packed = await readFile(join(commonDir, 'packed-refs'), 'utf8').catch(() => '');
+  // A branch that exists is the answer, also when it cannot be read.
+  if (loose || packed.split('\n').some((line) => line.trimEnd().endsWith(` ${refName}`))) {
+    return tip(baseBranch);
+  }
+  const head = await readFile(join(commonDir, 'HEAD'), 'utf8').catch(() => '');
+  const current = /^ref: refs\/heads\/(\S+)\n?$/.exec(head.slice(0, 300))?.[1];
+  return current !== undefined && isBaseBranchName(current) ? tip(current) : null;
+}
+
 /**
  * Pushes `expectedHead` to `refs/heads/<branch>` of the repository the credential grant names.
  * The first failing check gives the outcome's code. One push at a time per project checkout.
@@ -142,7 +176,7 @@ export async function pushTaskBranch(
   command: RepositoryPush,
   context: PushContext,
 ): Promise<PushOutcome> {
-  const { relativePath, branch, expectedHead, lastPushedHead } = command.payload;
+  const { relativePath, branch, expectedHead, lastPushedHead, baseBranch } = command.payload;
   if (!TASK_BRANCH_PATTERN.test(branch)) return failed('invalid_branch');
   // The command was parsed against its schema; this keeps an unchecked lease out of the argv.
   if (lastPushedHead !== null && !CommitIdSchema.safeParse(lastPushedHead).success)
@@ -225,18 +259,24 @@ export async function pushTaskBranch(
     const address = repositoryAddress(context.gitHostUrl, credential.repository);
     if (!address) return failed('invalid_repository');
 
-    const lease =
-      lastPushedHead === null ? [] : [`--force-with-lease=refs/heads/${branch}:${lastPushedHead}`];
-    await runGit(
-      git,
-      withConfig(
-        [
-          ...networkConfig(address, pushGitDir),
-          'push.recurseSubmodules=no',
-          'push.followTags=false',
-          'push.gpgSign=false',
-        ],
-        [
+    // The processes that hold the token.
+    const network = {
+      cwd: pushGitDir,
+      env: { ...env, [TOKEN_VARIABLE]: token },
+      signal: context.signal,
+      timeoutMs: PUSH_TIME_LIMIT_MS,
+      secrets: [token, Buffer.from(`x-access-token:${token}`).toString('base64')],
+    };
+    const pushConfig = [
+      ...networkConfig(address, pushGitDir),
+      'push.recurseSubmodules=no',
+      'push.followTags=false',
+      'push.gpgSign=false',
+    ];
+    const push = (refs: string[], timeoutMs = PUSH_TIME_LIMIT_MS) =>
+      runGit(
+        git,
+        withConfig(pushConfig, [
           '--git-dir',
           pushGitDir,
           'push',
@@ -246,20 +286,77 @@ export async function pushTaskBranch(
           '--no-follow-tags',
           '--no-recurse-submodules',
           '--no-signed',
-          ...lease,
-          '--',
-          address.href,
-          `${expectedHead}:refs/heads/${branch}`,
-        ],
-      ),
-      {
-        cwd: pushGitDir,
-        env: { ...env, [TOKEN_VARIABLE]: token },
-        signal: context.signal,
-        timeoutMs: PUSH_TIME_LIMIT_MS,
-        secrets: [token, Buffer.from(`x-access-token:${token}`).toString('base64')],
-      },
+          ...refs,
+        ]),
+        { ...network, timeoutMs },
+      );
+
+    const started = Date.now();
+    if (baseBranch !== undefined && isBaseBranchName(baseBranch)) {
+      await createMissingBase(baseBranch, address);
+    }
+    const lease =
+      lastPushedHead === null ? [] : [`--force-with-lease=refs/heads/${branch}:${lastPushedHead}`];
+    await push(
+      [...lease, '--', address.href, `${expectedHead}:refs/heads/${branch}`],
+      Math.max(1_000, PUSH_TIME_LIMIT_MS - (Date.now() - started)),
     );
     return { status: 'succeeded', head: expectedHead };
+
+    // Creates the base branch on a host that has no branch of its own: an empty repository, or one
+    // that so far only got task branches from Atlas. A repository with other branches is left
+    // alone, also when the named one is missing there. A refusal by Git is left alone too: the
+    // host then has the branch after all, or the task push fails for the same reason.
+    async function createMissingBase(base: string, host: URL): Promise<void> {
+      const tip = await localBaseTip(commonDir, base);
+      if (tip === null) return;
+      const refused = (error: unknown) => {
+        if (error instanceof GitFailure && error.reason === 'exit') return null;
+        throw error;
+      };
+      const local = { cwd: pushGitDir, env, signal: context.signal, timeoutMs: BASE_TIME_LIMIT_MS };
+      // A commit itself, and only one the task branch already contains.
+      const kind = await runGit(
+        git,
+        withConfig(localConfig, ['--git-dir', pushGitDir, 'cat-file', '-t', tip]),
+        local,
+      ).catch(refused);
+      if (kind?.trim() !== 'commit') return;
+      const contained = await runGit(
+        git,
+        withConfig(localConfig, [
+          '--git-dir',
+          pushGitDir,
+          'merge-base',
+          '--is-ancestor',
+          tip,
+          expectedHead,
+        ]),
+        local,
+      ).catch(refused);
+      if (contained === null) return;
+      const listed = await runGit(
+        git,
+        withConfig(networkConfig(host, pushGitDir), [
+          '--git-dir',
+          pushGitDir,
+          'ls-remote',
+          '--heads',
+          '--',
+          host.href,
+        ]),
+        { ...network, timeoutMs: BASE_TIME_LIMIT_MS },
+      ).catch(refused);
+      if (listed === null) return;
+      // Any branch outside `atlas/` is the host's own: the base branch itself, or a repository
+      // that is not empty. A line that is cut short counts as one too.
+      const lines = listed.split('\n').filter((line) => line !== '');
+      if (lines.some((line) => !/^[0-9a-f]{40,64}\trefs\/heads\/atlas\/\S+$/.test(line))) return;
+      // The empty lease lets the push through only while the host still has no such branch.
+      await push(
+        [`--force-with-lease=refs/heads/${base}:`, '--', host.href, `${tip}:refs/heads/${base}`],
+        BASE_TIME_LIMIT_MS,
+      ).catch(refused);
+    }
   }
 }

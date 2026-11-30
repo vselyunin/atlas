@@ -1,0 +1,105 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetStandIn } from './support/clone-api.js';
+import type { FakeWorker } from './support/fake-worker.js';
+import { startGithubWithPulls } from './support/github-pulls.js';
+import { until, workRow } from './support/pull-flow.js';
+import {
+  commit,
+  connectPushWorker,
+  linkedTask,
+  nextPush,
+  pushResult,
+  reportWork,
+  startPushApi,
+} from './support/push-api.js';
+import type { PushApi } from './support/push-api.js';
+
+// A repository that is empty on GitHub has no base branch. The API names the stored default
+// branch to the Worker, which makes the first commit there and creates the branch on GitHub.
+
+let github: Awaited<ReturnType<typeof startGithubWithPulls>>;
+let api: PushApi;
+const fakes: FakeWorker[] = [];
+
+beforeEach(async () => {
+  github = await startGithubWithPulls();
+  resetStandIn(github);
+  api = await startPushApi(github);
+}, 30_000);
+afterEach(async () => {
+  for (const fake of fakes.splice(0)) await fake.close();
+  await api.close();
+  await github.close();
+});
+
+async function worker() {
+  const connected = await connectPushWorker(api.app);
+  fakes.push(connected);
+  return connected;
+}
+
+describe('naming the base branch to the Worker', { timeout: 30_000 }, () => {
+  it('names it at the session start of a linked project', async () => {
+    const fake = await worker();
+    await linkedTask(api, fake);
+
+    const start = await fake.next('session.start');
+
+    expect(start.payload.baseBranch).toBe('main');
+  });
+
+  it('names none for a project without a repository link', async () => {
+    const fake = await worker();
+    await linkedTask(api, fake, { linked: false });
+
+    const start = await fake.next('session.start');
+
+    expect(start.payload).not.toHaveProperty('baseBranch');
+  });
+
+  it('names it in the first push of a task and not in later ones', async () => {
+    const fake = await worker();
+    const { task } = await linkedTask(api, fake);
+    reportWork(fake, task.id, commit('a'));
+    const first = await nextPush(fake);
+    expect(first.payload.baseBranch).toBe('main');
+
+    pushResult(fake, first.commandId, { status: 'succeeded', head: commit('a') });
+    await until(() => workRow(api, task.id)?.prNumber != null, 'The pull request');
+    reportWork(fake, task.id, commit('b'), 2);
+    const later = await nextPush(fake);
+
+    expect(later.payload).not.toHaveProperty('baseBranch');
+  });
+
+  it('names it again after GitHub refused the base branch', async () => {
+    const fake = await worker();
+    const { task } = await linkedTask(api, fake);
+    // GitHub does not have the default branch stored at link time.
+    const repository = github.state.repositories[0];
+    if (repository) repository.defaultBranch = 'trunk';
+    reportWork(fake, task.id, commit('a'));
+    const first = await nextPush(fake);
+    pushResult(fake, first.commandId, { status: 'succeeded', head: commit('a') });
+    await until(() => workRow(api, task.id)?.errorCode === 'no_base_branch', 'The failure');
+
+    reportWork(fake, task.id, commit('b'), 2);
+    const later = await nextPush(fake);
+
+    expect(later.payload.baseBranch).toBe('main');
+  });
+
+  it('names none when the default branch is not a plain name', async () => {
+    const fake = await worker();
+    const repository = github.state.repositories[0];
+    if (repository) repository.defaultBranch = 'release candidate';
+    const { task } = await linkedTask(api, fake);
+
+    const start = await fake.next('session.start');
+    reportWork(fake, task.id, commit('a'));
+    const push = await nextPush(fake);
+
+    expect(start.payload).not.toHaveProperty('baseBranch');
+    expect(push.payload).not.toHaveProperty('baseBranch');
+  });
+});
