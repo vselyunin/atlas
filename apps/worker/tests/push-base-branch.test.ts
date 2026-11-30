@@ -219,6 +219,41 @@ describe('a host without the base branch', () => {
     ]);
   });
 
+  it('adds no branch when the list of branches is too long to be complete', async () => {
+    const repo = await emptyCheckout('empty');
+    const { key, worktree } = await startTask(repo, 'empty', 'main');
+    const head = await agentCommit(worktree, 'one.txt');
+    // A Git whose branch list is long and names task branches only, as a cut list can.
+    const stub = join(directory, 'git-long-list');
+    await writeFile(
+      stub,
+      [
+        '#!/bin/sh',
+        'for arg in "$@"; do',
+        '  if [ "$arg" = ls-remote ]; then',
+        '    i=0',
+        '    while [ "$i" -lt 800 ]; do',
+        `      printf '%s\\trefs/heads/atlas/task-%04d-0000-0000-0000-000000000000\\n' ${'a'.repeat(40)} "$i"`,
+        '      i=$((i + 1))',
+        '    done',
+        '    exit 0',
+        '  fi',
+        'done',
+        'exec git "$@"',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    expect(
+      await pushTaskBranch(command('empty', key, head, 'main'), { ...context(EMPTY), git: stub }),
+    ).toEqual({ status: 'succeeded', head });
+
+    expect(Object.keys(await remoteRefs(server, TOKEN, EMPTY))).toEqual([
+      `refs/heads/atlas/task-${key}`,
+    ]);
+  });
+
   it('does not publish a base commit the task branch does not contain', async () => {
     const repo = await emptyCheckout('empty');
     const { key, worktree } = await startTask(repo, 'empty', 'main');

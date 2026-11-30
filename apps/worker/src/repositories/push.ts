@@ -35,6 +35,8 @@ const LOCAL_TIME_LIMIT_MS = 60_000;
 // Each step that creates a missing base branch. The time they use is taken off the task push's
 // limit, so a push still ends before the API's deadline.
 const BASE_TIME_LIMIT_MS = 20_000;
+// Below the size at which runGit stops keeping a process's output.
+const LISTING_LIMIT = 60_000;
 const BRANCH_PREFIX = 'atlas/task-';
 const PUSH_FOLDER = 'push-git';
 
@@ -347,7 +349,8 @@ export async function pushTaskBranch(
         ]),
         { ...network, timeoutMs: BASE_TIME_LIMIT_MS },
       ).catch(refused);
-      if (listed === null) return;
+      // A listing this long may have been cut by the output limit, so it proves nothing.
+      if (listed === null || listed.length >= LISTING_LIMIT) return;
       // Any branch outside `atlas/` is the host's own: the base branch itself, or a repository
       // that is not empty. A line that is cut short counts as one too.
       const lines = listed.split('\n').filter((line) => line !== '');

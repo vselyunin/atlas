@@ -561,7 +561,9 @@ the session's end, or the next time the Worker connects.
   branch has an unusual name, the checkout's base commit is not part of the task branch, the
   repository on GitHub already has other branches, or GitHub refuses the new branch. Push the
   base branch yourself then. A task that already shows this failure retries only its pull
-  request, so it needs the branch on GitHub or a new commit from the agent.
+  request, so it needs the branch on GitHub or a new commit from the agent. If GitHub made a
+  task branch the default branch before the base branch existed, switch the default branch in
+  the repository's settings.
 - The project checkout is not updated after a merge, so later tasks still branch from the old
   `HEAD` until you pull.
 - An agent can write every `refs/heads/atlas/*` of its project, so one task's agent can move
