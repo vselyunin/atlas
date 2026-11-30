@@ -84,6 +84,7 @@ describe('pushing reported task work', { timeout: 30_000 }, () => {
       branch: taskBranchName(task.id),
       expectedHead: commit('a'),
       lastPushedHead: null,
+      baseBranch: 'main',
     });
 
     reportWork(fake, task.id, commit('a'));

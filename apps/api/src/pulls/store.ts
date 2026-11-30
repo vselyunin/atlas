@@ -1,10 +1,11 @@
 import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { ApiContext } from '../db/client.js';
-import { taskWork, tasks } from '../db/schema.js';
+import { taskBaseBranches, taskWork, tasks } from '../db/schema.js';
 
 export type TaskWorkRow = typeof taskWork.$inferSelect;
 
-// The `task_work` table and nothing else: no GitHub, no sockets.
+// The `task_work` table (and, below the class, `task_base_branches`) and nothing else: no GitHub,
+// no sockets.
 export class TaskWorkStore {
   constructor(private readonly context: ApiContext) {}
 
@@ -90,3 +91,31 @@ export class TaskWorkStore {
 }
 
 const rowFields = getTableColumns(taskWork);
+
+// The `task_base_branches` table: which task's push created a repository's base branch.
+export function recordCreatedBaseBranch(
+  context: ApiContext,
+  taskId: string,
+  repositoryId: number,
+  branch: string,
+): void {
+  const values = { repositoryId, branch, createdAt: context.now() };
+  context.db
+    .insert(taskBaseBranches)
+    .values({ taskId, ...values })
+    .onConflictDoUpdate({ target: taskBaseBranches.taskId, set: values })
+    .run();
+}
+
+export function createdBaseBranch(
+  context: ApiContext,
+  taskId: string,
+  repositoryId: number,
+): string | undefined {
+  const row = context.db
+    .select()
+    .from(taskBaseBranches)
+    .where(eq(taskBaseBranches.taskId, taskId))
+    .get();
+  return row?.repositoryId === repositoryId ? row.branch : undefined;
+}

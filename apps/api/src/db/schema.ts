@@ -187,3 +187,15 @@ export const taskWork = sqliteTable(
   },
   (table) => [index('task_work_pending_command').on(table.pendingCommandId)],
 );
+
+// The base branch a push of this task created in a repository that had none. Kept apart from
+// `task_work`, whose columns are reset with the task's work.
+export const taskBaseBranches = sqliteTable('task_base_branches', {
+  taskId: text()
+    .primaryKey()
+    .notNull()
+    .references(() => tasks.id),
+  repositoryId: integer().notNull(),
+  branch: text().notNull(),
+  createdAt: text().notNull(),
+});

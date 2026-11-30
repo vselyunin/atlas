@@ -4,6 +4,7 @@ import {
   DEFAULT_SESSION_SIZE,
   MAX_SESSION_PROMPT_CHARS,
   PROTOCOL_VERSION,
+  isBaseBranchName,
 } from '@atlas/contracts';
 import type {
   ApiToBoardSessionMessage,
@@ -23,6 +24,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import WebSocket from 'ws';
 import type { ApiContext } from '../db/client.js';
 import { tasks, workers } from '../db/schema.js';
+import { storedLink } from '../github/links.js';
 import { ApiError } from '../http/errors.js';
 import { getProject } from '../projects/service.js';
 import type { WorkerRegistry } from '../workers/registry.js';
@@ -198,6 +200,8 @@ export class SessionHub {
     }
     // A fresh id per start lets late reports about an earlier run be told apart and ignored.
     const runId = randomUUID();
+    // A linked repository's default branch: an empty checkout gets its first commit there.
+    const baseBranch = storedLink(this.context.db, project.id)?.defaultBranch;
     const sent = this.registry.send(workerId, {
       protocolVersion: PROTOCOL_VERSION,
       messageId: randomUUID(),
@@ -211,6 +215,7 @@ export class SessionHub {
         prompt: `Task: ${task.title}\n\n${task.description}`
           .trim()
           .slice(0, MAX_SESSION_PROMPT_CHARS),
+        ...(baseBranch !== undefined && isBaseBranchName(baseBranch) ? { baseBranch } : {}),
         ...size,
       },
     });

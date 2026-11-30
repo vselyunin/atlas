@@ -22,6 +22,8 @@ export interface WorkView {
   since: string;
   // The task may not leave its column (`TaskPullRequests.lockOf`).
   locked: boolean;
+  // The base branch a push of this task created on GitHub.
+  createdBaseBranch?: string;
 }
 
 export interface StatusInput {
@@ -52,6 +54,7 @@ export function summarize(input: StatusInput): SessionSummary {
     ...summary,
     ...(work.pullRequest ? { pullRequest: work.pullRequest } : {}),
     ...(work.locked ? { locked: true as const } : {}),
+    ...(work.createdBaseBranch === undefined ? {} : { createdBaseBranch: work.createdBaseBranch }),
   };
 }
 

@@ -270,7 +270,7 @@ Every session message carries the usual envelope and no `commandId`. Each payloa
 
 | Direction    | Type               | Payload besides `sessionId` and `runId`                                          |
 | ------------ | ------------------ | -------------------------------------------------------------------------------- |
-| API → Worker | `session.start`    | `{projectId,relativePath,prompt,cols,rows}`                                      |
+| API → Worker | `session.start`    | `{projectId,relativePath,prompt,cols,rows}` and optionally `baseBranch`          |
 | API → Worker | `session.input`    | `{data}`, at most 8,192 characters                                               |
 | API → Worker | `session.resize`   | `{cols,rows}`                                                                    |
 | API → Worker | `session.stop`     | none                                                                             |
@@ -282,7 +282,9 @@ Every session message carries the usual envelope and no `commandId`. Each payloa
 
 The Worker answers `session.start` for a session it already runs with `session.started` and adopts the new `runId`, so a restarted API can attach again. It answers input or a stop for a session it does not run with `session.exit`. Output produced while the Worker is disconnected is dropped.
 
-`session.start` keeps its shape, but the meaning of `prompt` changed. The API sends the task's prompt on every start and the Worker decides what to do with it. It keeps a small record per task in its state directory and passes the prompt to the agent only on the task's first run. A later start of the same task resumes the agent's earlier conversation and sends no prompt (Claude), or starts the agent with no prompt (Codex). A custom agent command is never given the prompt. See "Agent sandbox" in `docs/development/local-setup.md` for the three cases and their notices. The record survives a Worker restart.
+`baseBranch` is optional: the API sets it to the default branch stored for a [linked](#repository-links) project when that is a plain branch name (`isBaseBranchName`: up to 200 letters, digits, `.`, `_`, `-` and `/`, starting with a letter or digit, a valid Git branch name, not `HEAD` and not under `atlas/`). A Worker that starts a session in a checkout with no commit and no ref makes the first, empty commit on that branch instead of the branch Git picked; a checkout that has a commit is left as it is. See [The base branch of an empty repository](#the-base-branch-of-an-empty-repository).
+
+`session.start` otherwise keeps its shape, but the meaning of `prompt` changed. The API sends the task's prompt on every start and the Worker decides what to do with it. It keeps a small record per task in its state directory and passes the prompt to the agent only on the task's first run. A later start of the same task resumes the agent's earlier conversation and sends no prompt (Claude), or starts the agent with no prompt (Codex). A custom agent command is never given the prompt. See "Agent sandbox" in `docs/development/local-setup.md` for the three cases and their notices. The record survives a Worker restart.
 
 `session.exit` has a new optional field `stopped`. The Worker sets it to `true` when the user's stop ended the session, including a stop before the agent started, so the API shows a stopped session as ended and not as a failure. A Worker that omits it is read as `false`.
 
@@ -342,7 +344,7 @@ The API derives one status for a task from its session's state, its activity and
 
 `since` is the API's clock time of the last change of the status, `null` when the status is `none`; a refused start with no session has one. `message` carries the refusal's text, an exit message or an error detail code, and is never the agent's output or last message. A session with `exitCode` `null` and a message (a failed start, a lost session) is a problem; one with exit code 0 is `ended`.
 
-`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since,pullRequest?,locked?}[], doneByMerge?}` for the tasks of that version that have a session or a refused start, and, in a project with [task pull requests](#task-pull-requests), for every task whose status is not `none`; the other tasks are left out. `pullRequest`, `locked` and `doneByMerge` are described below. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
+`GET /projects/:projectId/versions/:versionId/sessions` returns `{items: {taskId,status,reason,message,exitCode,since,pullRequest?,locked?,createdBaseBranch?}[], doneByMerge?}` for the tasks of that version that have a session or a refused start, and, in a project with [task pull requests](#task-pull-requests), for every task whose status is not `none`; the other tasks are left out. `pullRequest`, `locked` and `doneByMerge` are described below. It needs a session while sign-in is on, like the tasks list. The Board polls it for the dot on each card.
 
 ## Task pull requests
 
@@ -352,16 +354,16 @@ When an agent ends a turn with new commits on its task branch, the Worker report
 
 Three Worker socket messages, with the usual envelope:
 
-| Direction    | Type                     | `commandId` | Payload                                                                                       |
-| ------------ | ------------------------ | ----------- | --------------------------------------------------------------------------------------------- |
-| Worker → API | `session.work`           | none        | `{sessionId,head,ahead}`                                                                      |
-| API → Worker | `repository.push`        | required    | `{projectId,relativePath,branch,expectedHead,lastPushedHead}`                                 |
-| Worker → API | `repository.push.result` | required    | `{status:"succeeded",head}` or `{status:"failed",code}`; `code` from [the list](#error-codes) |
+| Direction    | Type                     | `commandId` | Payload                                                                                                          |
+| ------------ | ------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| Worker → API | `session.work`           | none        | `{sessionId,head,ahead}`                                                                                         |
+| API → Worker | `repository.push`        | required    | `{projectId,relativePath,branch,expectedHead,lastPushedHead}` and optionally `baseBranch`                        |
+| Worker → API | `repository.push.result` | required    | `{status:"succeeded",head,createdBaseBranch?}` or `{status:"failed",code}`; `code` from [the list](#error-codes) |
 
 None of them is journalled, acknowledged or replayed, and none is a `command.dispatch`: a push is not a row in `operations`, gets no `command.accepted` or `command.result_ack`, and a command result could not carry the pushed commit. All payloads are strict and carry no text from the agent: no prompt, output, last message, file name or diff, and no token.
 
 - `session.work`: `sessionId` is the task ID. `head` is the commit of the task branch `atlas/task-<task ID>` (40 or 64 hexadecimal characters), or `null` when it cannot be read. `ahead` (0 to 1,000,000) counts the commits of `head` that the default branch recorded by a clone (`refs/remotes/origin/HEAD`) does not have; a project created locally and linked later has no such ref and counts against the checkout's `HEAD`; when neither resolves, every commit of `head` counts. Both are read in the project checkout with plumbing commands, after the agent's objects were checked and copied there, and with no fetch. The Worker sends it after every status line other than `working` (the `Stop` hook yields `idle` or `needs_input`, `StopFailure` yields `error`), when a session exits, and for every task folder it knows each time it connects (with `session.sync`); at most one per task every 5 seconds, with one trailing report. An agent without hooks reports at exit and on connect only. A report is sent only while the Worker is registered; one missed while disconnected comes again on connect. It may arrive after the session's `session.exit`, because the exit report is read after the process ended, and the same report may arrive again; the API depends on neither the order nor a single delivery. The API ignores a report for an unknown task, a task of a project that is not enabled, or from a Worker other than the project's.
-- `repository.push`: the API sends it when the reported commit differs from the pushed one and `ahead > 0`, on `session.work` and on its timer, one push at a time per project. `branch` is `atlas/task-<key>` (`TASK_BRANCH_PATTERN`), `expectedHead` the reported commit, and `lastPushedHead` the commit this API last pushed for the task, or `null` for a first push and for the push after a refused lease while the task has no open pull request (see below). The Worker checks that the branch belongs to a worktree it made for the project and points at `expectedHead`, asks for a credential with a `credential.request` carrying the push's `commandId`, and runs one `git push` of `<expectedHead>:refs/heads/<branch>` to the address it builds from the grant's `repository` and `ATLAS_GIT_HOST_URL`, with `--force-with-lease=refs/heads/<branch>:<lastPushedHead>` when there is one. Without a lease only a new branch or a fast-forward succeeds. The push runs from a private, empty Git folder in the Worker's state directory that borrows the checkout's objects, so the checkout's config, address rewrites and hooks are never read; no tags, submodules, hooks or signing. The Worker limits the Git process to 5 minutes and deduplicates pushes by command ID.
+- `repository.push`: the API sends it when the reported commit differs from the pushed one and `ahead > 0`, on `session.work` and on its timer, one push at a time per project. `branch` is `atlas/task-<key>` (`TASK_BRANCH_PATTERN`), `expectedHead` the reported commit, and `lastPushedHead` the commit this API last pushed for the task, or `null` for a first push and for the push after a refused lease while the task has no open pull request (see below). The Worker checks that the branch belongs to a worktree it made for the project and points at `expectedHead`, asks for a credential with a `credential.request` carrying the push's `commandId`, and runs one `git push` of `<expectedHead>:refs/heads/<branch>` to the address it builds from the grant's `repository` and `ATLAS_GIT_HOST_URL`, with `--force-with-lease=refs/heads/<branch>:<lastPushedHead>` when there is one. Without a lease only a new branch or a fast-forward succeeds. The push runs from a private, empty Git folder in the Worker's state directory that borrows the checkout's objects, so the checkout's config, address rewrites and hooks are never read; no tags, submodules, hooks or signing. The Worker limits the Git process to 5 minutes and deduplicates pushes by command ID. A push that carries `baseBranch` may first add that branch (see [The base branch of an empty repository](#the-base-branch-of-an-empty-repository)).
 - `repository.push.result`: sent only on the connection that delivered the push. A push whose connection closed gets no result. The API accepts it only from the Worker the push was sent to, for the push still pending, and releases the credential on it. `head_moved` is not stored as a failure: the next report carries the new commit, which is pushed without a wait; until it comes, the push waits out the same back-off as after a failure instead of being sent again on every tick.
 
 ### Push credentials
@@ -388,25 +390,25 @@ When a project is linked to another repository, the stored work of its tasks is 
 
 A failed push or pull request step stores one code of `TaskWorkErrorCodeSchema`, a closed list. The session summary's `message` carries the code, never free text, and the Board turns it into a sentence.
 
-| Code                        | From   | When                                                                                  |
-| --------------------------- | ------ | ------------------------------------------------------------------------------------- |
-| `invalid_branch`            | Worker | The branch is not `atlas/task-<key>`                                                  |
-| `unknown_worktree`          | Worker | No worktree the Worker made for this project has that branch                          |
-| `head_moved`                | Worker | The branch no longer points at `expectedHead`, or not at a commit; not a failure      |
-| `credential_refused`        | Worker | The API refused the credential                                                        |
-| `credential_unavailable`    | Worker | No credential reply arrived                                                           |
-| `invalid_credential`        | Worker | The token could not be used                                                           |
-| `invalid_repository`        | Worker | No usable address could be built from the grant                                       |
-| `remote_changed`            | Worker | The lease was refused or the update was not a fast-forward: someone else pushed there |
-| `push_rejected`             | Worker | GitHub refused the update, for example a change under `.github/workflows`             |
-| `push_timeout`              | Worker | Git ran longer than 5 minutes                                                         |
-| `push_interrupted`          | Worker | The Worker stopped during the push                                                    |
-| `git_failed`                | Worker | Git failed otherwise                                                                  |
-| `push_lost`                 | API    | No result within the 7-minute deadline                                                |
-| `github_unavailable`        | API    | The App file is missing or unreadable, or GitHub failed                               |
-| `repository_not_accessible` | API    | The App no longer covers the repository                                               |
-| `no_base_branch`            | API    | GitHub refused the base branch, for example in a repository that has no branch yet    |
-| `pull_request_rejected`     | API    | GitHub refused the pull request otherwise                                             |
+| Code                        | From   | When                                                                                    |
+| --------------------------- | ------ | --------------------------------------------------------------------------------------- |
+| `invalid_branch`            | Worker | The branch is not `atlas/task-<key>`                                                    |
+| `unknown_worktree`          | Worker | No worktree the Worker made for this project has that branch                            |
+| `head_moved`                | Worker | The branch no longer points at `expectedHead`, or not at a commit; not a failure        |
+| `credential_refused`        | Worker | The API refused the credential                                                          |
+| `credential_unavailable`    | Worker | No credential reply arrived                                                             |
+| `invalid_credential`        | Worker | The token could not be used                                                             |
+| `invalid_repository`        | Worker | No usable address could be built from the grant                                         |
+| `remote_changed`            | Worker | The lease was refused or the update was not a fast-forward: someone else pushed there   |
+| `push_rejected`             | Worker | GitHub refused the update, for example a change under `.github/workflows`               |
+| `push_timeout`              | Worker | Git ran longer than its limit                                                           |
+| `push_interrupted`          | Worker | The Worker stopped during the push                                                      |
+| `git_failed`                | Worker | Git failed otherwise                                                                    |
+| `push_lost`                 | API    | No result within the 7-minute deadline                                                  |
+| `github_unavailable`        | API    | The App file is missing or unreadable, or GitHub failed                                 |
+| `repository_not_accessible` | API    | The App no longer covers the repository                                                 |
+| `no_base_branch`            | API    | GitHub refused the base branch: it does not exist there and the Worker could not add it |
+| `pull_request_rejected`     | API    | GitHub refused the pull request otherwise                                               |
 
 The last four belong to the pull request step (reason `pull_request_failed`), all others to the push (reason `push_failed`).
 
@@ -437,8 +439,23 @@ These hold whether the session is idle, ended or stopped: an ended session with 
 
 Reordering inside one column is not a move and is never refused. A failed push or pull request step does not change the lock, and a `closed` or `unreachable` pull request does not lock. When the session is live and the pull request is open, the card stays locked until the session is stopped and the pull request is merged or closed. A stop is never refused by the lock. A live session whose Worker is offline keeps the card locked, and a stop then fails with 503 `worker_unavailable` and is not kept for later. The session ends when the reconnected Worker's `session.sync` no longer lists it (after a Worker restart, for example), or can be stopped once the Worker is online again; sessions live in the API's memory, so an API restart also leaves the task without a live session until a Worker's sync reports one. Rows of an earlier link count as none. There is no route that deletes a task, so no delete is locked.
 
+### The base branch of an empty repository
+
+A repository that is empty on GitHub has no branch a pull request could target. Atlas creates it:
+
+- At the session start the Worker makes the checkout's first commit on the branch named by `baseBranch` (see [Agent sessions](#agent-sessions)), when the checkout has no ref at all.
+- `repository.push` carries `baseBranch`, the stored default branch, when nothing was pushed for the task yet or the task's stored failure is `no_base_branch`, and only when it is a plain branch name. Later pushes do not carry it.
+- With `baseBranch` set, the Worker reads, as files, the commit the checkout holds for that branch, or for the branch the checkout's `HEAD` names when it has no branch of that name. If that is a commit contained in `expectedHead`, it asks the host with one `git ls-remote --heads` for its branches. It goes on only when the host has no branch of its own: none at all (an empty repository) or only branches under `atlas/` (only Atlas has pushed there). A repository with any other branch is left alone, and so is one whose list of branches is too long to be read whole (about 60 kB). Tags do not count. The Worker then pushes the commit with `--force-with-lease=refs/heads/<baseBranch>:`, which succeeds only while the branch still does not exist. Then it pushes the task branch as usual.
+- The base branch is never moved or overwritten, and it never publishes a commit the task push would not: a base commit outside the task branch is not pushed. A refusal by Git in this part is ignored and each of its steps is limited to 20 seconds, taken off the 5 minutes of the task push; the result of the push is otherwise that of the task branch alone. A step that runs out of time or is interrupted fails the push with `push_timeout` or `push_interrupted`.
+- A push that created the base branch says so: its `repository.push.result` carries `createdBaseBranch`, the branch name. The API stores it for the task (table `task_base_branches`) and the task's summary in the sessions list carries `createdBaseBranch` from then on, while the project is linked to the same repository. The Board shows "Atlas created the branch `<name>` on GitHub." in the task's details, for as long as the task exists and the project has task pull requests enabled. The note is best effort: when the base branch was created but the task push of the same command failed, or its result never reached the API, the branch exists and no task says so.
+- Both requests use the push's own token and the same private Git folder. The API's grant is unchanged: Contents write on the one repository.
+
+The base branch stays missing when the default branch's name is not plain, the checkout has no branch of that name and its `HEAD` is detached, its base commit is not part of the task branch, the repository has other branches, or GitHub refuses the new branch (a ruleset, for example). The pull request step then keeps failing with `no_base_branch` until the branch exists on GitHub. A task that already failed this way gets no new push until the agent reports a new commit, because its branch is already on GitHub: commit again in the task, or push the base branch by hand.
+
 ### Compatibility
 
+- `baseBranch` in `session.start` and `repository.push` is new and both payloads are strict, so a Worker built before it rejects a message that carries it and closes its connection (1008). The API sends the field to every Worker, with no capability for it: update the Worker together with the API.
+- `createdBaseBranch` in `repository.push.result` and in the sessions list is new and both are strict: an API built before it rejects such a result, and a Board built before it rejects such a list. Migration `0003_task_base_branches` adds the table; existing rows are untouched.
 - The fifth capability list is new; an older API refuses such a Worker's registration, so update the API first.
 - A newer API never sends `repository.push` to a Worker without the capability and does not expect `session.work` from it. Its projects are not enabled: no push, no pull request, no lock and no new summary fields, as before.
 - `session.work`, `repository.push` and `repository.push.result` are new; the credential messages are reused unchanged.

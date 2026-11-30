@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
+import { BaseBranchSchema } from './github.js';
 import { API_BASE_PATH } from './http.js';
 
 // Spike: agent terminal sessions. One session per task; the task id is the session id.
@@ -28,6 +29,8 @@ export const SessionStartPayloadSchema = z.strictObject({
   projectId: IdSchema,
   relativePath: z.string().min(1).max(1_024),
   prompt: z.string().max(MAX_SESSION_PROMPT_CHARS),
+  // The linked repository's default branch: a checkout with no commit yet gets its first one there.
+  baseBranch: BaseBranchSchema.optional(),
   ...TerminalSizeSchema.shape,
 });
 
@@ -158,6 +161,8 @@ export const SessionSummarySchema = z.strictObject({
   since: TimestampSchema.nullable(),
   pullRequest: PullRequestSummarySchema.optional(),
   locked: z.literal(true).optional(),
+  // The base branch Atlas created on GitHub with a push of this task.
+  createdBaseBranch: BaseBranchSchema.optional(),
 });
 
 export const SessionListResponseSchema = z.strictObject({
