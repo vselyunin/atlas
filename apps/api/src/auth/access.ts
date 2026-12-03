@@ -78,6 +78,8 @@ export function registerAccess(
   app.decorateRequest('user', null);
   if (!appFile) return;
   app.addHook('onRequest', (request, _reply, done) => {
+    // An unknown path is answered "not found", signed in or not.
+    if (request.is404) return done();
     const access = request.routeOptions.config.access;
     if (access === 'public' || access === 'worker') return done();
     try {

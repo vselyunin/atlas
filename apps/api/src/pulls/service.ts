@@ -165,6 +165,9 @@ export class TaskPullRequests {
   // Pull request steps in flight, one per task, and the tasks asked for again meanwhile.
   private readonly steps = new Map<string, Promise<void>>();
   private readonly again = new Set<string>();
+  // The wait of a pull request step that failed while a push failure is stored: the row's
+  // back-off columns belong to that push, so this one is kept in memory, per task.
+  private readonly stepWaits = new Map<string, { failures: number; nextAttemptAt: number }>();
   // The merge poll round running, and at most one waiting behind it.
   private round: Promise<void> | undefined;
   private queuedRound: Promise<void> | undefined;
@@ -248,12 +251,13 @@ export class TaskPullRequests {
 
   // Refuses a change of column the lock forbids; only Atlas moves a task into Done, after its
   // pull request was merged, except that a task with a merged pull request that was moved out of
-  // Done may be moved back. Called by `moveTask` inside its transaction.
+  // Done may be moved back while it has no commit newer than that pull request. Called by
+  // `moveTask` inside its transaction.
   guardMove(task: Pick<Task, 'id' | 'projectId' | 'status'>, status: TaskStatus): void {
     if (status === task.status) return;
     const enabled = this.enabledFor(task.projectId);
     if (!enabled) return;
-    if (status === 'done' && this.rowFor(task.id, enabled)?.prState !== 'merged') {
+    if (status === 'done' && !mergedAndCurrent(this.rowFor(task.id, enabled))) {
       throw new ApiError(
         403,
         'task_locked',
@@ -295,6 +299,17 @@ export class TaskPullRequests {
     const enabled = this.enabledFor(projectId);
     if (!enabled || enabled.workerId !== workerId) return;
     const before = this.current(taskId, enabled.link.repositoryId);
+    // The Worker could not read the branch's commit this time, for example because its copy
+    // into the project's store failed. That does not say the push is no longer wanted: a stored
+    // push failure stays, with the commit it is for, until a report names a commit.
+    if (
+      payload.head === null &&
+      before !== undefined &&
+      before.reportedHead !== null &&
+      errorStage(before.errorCode) === 'push'
+    ) {
+      return;
+    }
     let row = this.options.store.upsert(taskId, enabled.link.repositoryId, {
       reportedHead: payload.head,
       reportedAhead: payload.ahead,
@@ -338,6 +353,8 @@ export class TaskPullRequests {
         ...NO_ERROR,
         lostHead: null,
       });
+      // A new commit is on GitHub: its pull request step does not wait for an older one's.
+      this.stepWaits.delete(row.taskId);
       this.requestPullRequest(row.taskId);
     } else if (payload.code === 'head_moved') {
       // Not shown as a failure: the next report carries the new commit and is pushed at once. Until
@@ -554,7 +571,13 @@ export class TaskPullRequests {
     const enabled = this.enabledFor(projectId);
     if (!enabled) return;
     const row = this.current(taskId, enabled.link.repositoryId);
-    if (!row || !needsPullRequest(row) || !this.due(row, 'pull_request')) return;
+    if (!row || !needsPullRequest(row)) {
+      this.stepWaits.delete(taskId);
+      return;
+    }
+    if (!this.due(row, 'pull_request')) return;
+    const held = this.stepWaits.get(taskId);
+    if (held && held.nextAttemptAt > this.now()) return;
     const task = this.options.context.db
       .select({ id: tasks.id, title: tasks.title, description: tasks.description })
       .from(tasks)
@@ -572,8 +595,12 @@ export class TaskPullRequests {
     const { store } = this.options;
     const latest = store.get(taskId);
     // Relinked meanwhile: the row was reset and this result is for the old repository.
-    if (!latest || latest.repositoryId !== row.repositoryId) return;
+    if (!latest || latest.repositoryId !== row.repositoryId) {
+      this.stepWaits.delete(taskId);
+      return;
+    }
     if ('pull' in outcome) {
+      this.stepWaits.delete(taskId);
       store.upsert(taskId, latest.repositoryId, {
         prNumber: outcome.pull.number,
         prUrl: outcome.pull.url,
@@ -586,8 +613,17 @@ export class TaskPullRequests {
     } else {
       this.options.log.info({ taskId, code: outcome.code }, 'A task pull request step failed');
       // A stored push failure stays while that push is still wanted: its code decides the next
-      // push's lease (`remote_changed`). The step runs again on the next tick.
-      if (errorStage(latest.errorCode) === 'push' && wantsPush(latest)) return;
+      // push's lease (`remote_changed`). The step runs again after its own growing wait.
+      if (errorStage(latest.errorCode) === 'push' && wantsPush(latest)) {
+        const failures = this.stepWaits.get(taskId)?.failures ?? 0;
+        const wait = PUSH_BACKOFF_MS[Math.min(failures, PUSH_BACKOFF_MS.length - 1)] ?? 0;
+        this.stepWaits.set(taskId, {
+          failures: failures + 1,
+          nextAttemptAt: this.now() + wait,
+        });
+        return;
+      }
+      this.stepWaits.delete(taskId);
       store.upsert(taskId, latest.repositoryId, this.failure(latest, outcome.code));
     }
     this.changed(taskId);
@@ -865,6 +901,17 @@ function heldStage(row: TaskWorkRow): 'push' | 'pull_request' | null {
 // A pushed commit the pull request step has not yet succeeded for.
 function needsPullRequest(row: TaskWorkRow): boolean {
   return row.pushedHead !== null && row.pushedHead !== row.prHead;
+}
+
+// The task's pull request is merged and nothing newer is reported, being pushed or waiting for
+// its own pull request.
+function mergedAndCurrent(row: TaskWorkRow | undefined): boolean {
+  return (
+    row?.prState === 'merged' &&
+    row.pendingCommandId === null &&
+    !wantsPush(row) &&
+    !needsPullRequest(row)
+  );
 }
 
 // GitHub says the repository or the pull request cannot be reached with the App: not found, no
