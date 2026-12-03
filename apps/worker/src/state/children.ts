@@ -37,7 +37,8 @@ export function adoptChildNotes(stateDir: string): { ended: number; stop(): void
       if (PID.test(name)) {
         const pid = Number(name);
         const noted = readFileSync(file, 'utf8').trim();
-        if (noted !== '' && startTime(pid) === noted) {
+        // Never 1: a signal to group 1 would reach every process of the user.
+        if (pid > 1 && noted !== '' && startTime(pid) === noted) {
           process.kill(-pid, 'SIGKILL');
           ended += 1;
         }

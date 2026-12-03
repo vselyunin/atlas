@@ -14,8 +14,9 @@ import type { Worktree } from './worktree.js';
 const run = promisify(execFile);
 const TIMEOUT_MS = 120_000;
 const MAX_LIST_BYTES = 256 * 1024 * 1024;
-// The most one copy may carry, measured as the pack Git builds from the new objects. An agent
-// fills its own folder as it likes; this bounds what one copy adds to the project's store.
+// The most one copy may carry, measured as the pack Git builds from the new objects. The pack
+// is built without deltas, so its size is close to what the objects take in the project's store.
+// An agent fills its own folder as it likes; this bounds what one copy adds to that store.
 export const MAX_COPY_BYTES = 2 * 1024 * 1024 * 1024;
 export const COPY_TOO_LARGE = 'the new commits are larger than Atlas copies at once';
 // Everything the project already has, apart from task branches: their tips may not be copied yet.
@@ -101,7 +102,17 @@ function copyObjects(
   return new Promise<void>((resolve, reject) => {
     const pack = spawn(
       'git',
-      [...CAREFUL, '--git-dir', commonDir, 'pack-objects', '--stdout', '-q'],
+      // No deltas: many near-equal large files would otherwise make a small pack and a large store.
+      [
+        ...CAREFUL,
+        '--git-dir',
+        commonDir,
+        'pack-objects',
+        '--stdout',
+        '-q',
+        '--window=0',
+        '--no-reuse-delta',
+      ],
       { timeout: TIMEOUT_MS, env: agentEnv, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     // `--strict` also checks each object's format before it is stored.

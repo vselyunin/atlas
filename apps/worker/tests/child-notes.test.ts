@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGit } from '../src/repositories/clone.js';
@@ -127,6 +135,18 @@ describe('a Worker that starts after one that was killed', () => {
 
     expect(alive(other.pid)).toBe(true);
     expect(readdirSync(notes)).toEqual([]);
+  });
+
+  it('never signals the group of process 1, whatever its note says', () => {
+    mkdirSync(notes, { recursive: true });
+    const stat = readFileSync('/proc/1/stat', 'utf8');
+    const started = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+    writeFileSync(join(notes, '1'), started);
+
+    expect(adopt().ended).toBe(0);
+
+    expect(readdirSync(notes)).toEqual([]);
+    expect(alive(process.pid)).toBe(true);
   });
 
   it('clears notes of processes that are gone and files that are no notes', () => {
