@@ -236,7 +236,12 @@ owner; starting with no users means deleting the database, which also deletes pr
   was removed. It needs the owner code from the API's output; nothing on the page can produce one.
 - The API is meant to listen on loopback. Pending sign-ins and setups are held in memory, capped
   (100 sign-ins, 50 setups), and lost when the API restarts; start again if you restart in the
-  middle.
+  middle. A sign-in starts only from the Board's own link or an address you typed: a link,
+  image or frame on another website leads to the Board and takes no pending place. This relies
+  on the browser's Fetch Metadata headers; a program that sends none can still start sign-ins.
+- When the App file exists but cannot be read or is damaged, the Board shows "Atlas cannot read
+  its GitHub App file" and the API log names the file. Repair or restore the file; Atlas does
+  not replace it.
   Hosting Atlas for other machines (HTTPS, a public address, a token per Worker) is not
   supported.
 - Anyone who can run a process on the machine can reach the API. Sign-in stops them using it; it
@@ -457,7 +462,7 @@ shows that first, as before.
 | ----- | ----------------------------------------------------------------------------------------------------- |
 | red   | "Push failed: …" or "Pull request failed: …", with what failed                                        |
 | blue  | "Pushing the work to GitHub" (also while the pull request is being opened)                            |
-| green | "Pull request open", with its link in the panel; or "Pull request merged; the card is in Done"        |
+| green | "Pull request open", with its link in the panel; or "Pull request merged"                             |
 | amber | the pull request was closed without a merge, or GitHub no longer shows it; the card can leave Working |
 | amber | "Waiting for you; nothing committed yet"                                                              |
 
@@ -478,7 +483,8 @@ In such a project:
 - No card can be dragged into Done, from any column. Done is reached only when the task's pull
   request is merged. Done is not offered as a drop target. One exception: a card whose pull
   request was merged and that was moved out of Done by hand may be moved back, by drag, keyboard
-  or the task panel's status list.
+  or the task panel's status list, as long as the task has no newer commit that is being pushed
+  or waits for its own pull request.
 - A card in Working cannot be moved out while its session runs, or while its pull request is
   open. The Board does not let you pick it up and says why in the task panel; the API refuses
   the move (403 `task_locked`) in any case.
@@ -712,7 +718,7 @@ project that keeps its Git hooks in the working tree.
 
 The agent cannot write to the project's Git object store (`.git/objects`), so it cannot change
 or replace stored file contents, including those of `main`. It still decides which new objects
-the Worker adds there, so it can fill the store with objects of its own. Its own commits go to an object folder of its
+the Worker adds there, so it can fill the store with objects of its own, up to 2 GiB per copy. Its own commits go to an object folder of its
 own, `.git/worktrees/<this worktree>/objects`, which the Worker sets through the agent's
 environment (`GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`). The Worker copies
 the task branch's new objects into the project's store about every two seconds while the branch
@@ -723,10 +729,17 @@ name. What this means in use:
 - Right after an agent commits, `git log atlas/task-<id>` in the project folder can fail with
   `bad object` for a moment. Commands that read every branch, such as `git gc` or
   `git branch -v`, can report the same until the copy is done.
-- If a copy fails while the session runs, nothing is shown and the branch stays unusable in
-  the project folder until a later copy works. If the last copy fails, the session ends with
-  "The agent's commits could not be copied into the project repository" and the cause. The
-  commits are then still in the agent's object folder.
+- If a copy fails while the session runs, the terminal shows "Atlas: The agent's commits could
+  not be copied into the project repository" and the cause, once for each failure in a row with
+  the same cause, and the branch stays unusable in the project folder until a later copy works.
+  If the last copy fails, the session ends with the same sentence and the cause. The commits
+  are then still in the agent's object folder.
+- One copy carries at most 2 GiB, measured as the pack Git builds from the new commits,
+  without deltas so that its size is close to what the store gains. Larger
+  work fails with "the new commits are larger than Atlas copies at once" and is not copied;
+  nothing in Atlas splits it. Objects of a refused copy that were already stored stay in the
+  project's store as unused objects until Git removes them. The limit is per copy: an agent can
+  still fill the store over many copies.
 - Git run on the host inside the task worktree does not see the agent's object folder, so it
   reports missing objects for files the agent staged or committed there. Look at the work from
   the project folder, as described above.
@@ -876,6 +889,10 @@ the agent commits.
 - The container uses host networking.
 - Anyone running the image elsewhere needs the seccomp profile file as well.
 - Sessions and their output still live in memory only.
+- A Worker notes each Git process it starts for a clone or a push in `git-processes/` of its
+  state directory and ends the ones a killed Worker left running when the next Worker starts
+  there. Until then they keep running. This needs `/proc` (Linux); elsewhere nothing is noted.
+  Agent sessions and the copies of their commits are not covered.
 - The Worker lock decides liveness by PID, which cannot be seen across PID namespaces. A
   natively started Worker and the container Worker pointed at the same state directory can
   each treat the other's lock as stale and take it over, and two containers sharing a state

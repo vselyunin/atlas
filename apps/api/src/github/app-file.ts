@@ -80,7 +80,14 @@ export class AppFile {
   }
 
   private unreadable() {
-    return new Error(`GitHub App file is not readable: ${this.path}`);
+    return new AppFileUnreadable(this.path);
+  }
+}
+
+// The file exists but cannot be read or is not a valid App file. The message names the path only.
+export class AppFileUnreadable extends Error {
+  constructor(readonly path: string) {
+    super(`GitHub App file is not readable: ${path}`);
   }
 }
 

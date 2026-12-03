@@ -6,6 +6,7 @@ import { CREDENTIAL_REPLY_TIMEOUT_MS, RepositoryCloneCommandSchema } from '@atla
 import type { CommandOutcome, RepositoryCloneCommand } from '@atlas/contracts';
 import { isLoopbackUrl } from '../config.js';
 import { childEnvironment } from '../git-environment.js';
+import { noteChild } from '../state/children.js';
 import type { JournalEntry } from '../state/journal.js';
 import { CredentialRefused, CredentialUnavailable } from './credential.js';
 import type { CredentialRequester, GrantedCredential } from './credential.js';
@@ -172,6 +173,8 @@ export function runGit(
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
+    // Lets the next Worker end this group if this one is killed meanwhile.
+    const forget = noteChild(child.pid);
     let stdout = '';
     let stderr = '';
     let reason: 'aborted' | 'timeout' | undefined;
@@ -197,6 +200,7 @@ export function runGit(
     const finish = (error: GitFailure | null) => {
       if (settled) return;
       settled = true;
+      forget();
       clearTimeout(timer);
       options.signal.removeEventListener('abort', onAbort);
       if (error) reject(error);

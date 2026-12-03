@@ -58,6 +58,22 @@ export function registerAuthRoutes(
   );
 }
 
+// Whether a sign-in start is a page navigation from the Board itself or typed by the person, as
+// the browser reports it in the Fetch Metadata headers. A link, image, frame or script on another
+// website, or on another local port, is not. A client that sends no such headers is let through.
+function startedByThePerson(request: FastifyRequest): boolean {
+  const header = (name: string) => {
+    const value = request.headers[name];
+    return typeof value === 'string' ? value : undefined;
+  };
+  const site = header('sec-fetch-site');
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false;
+  const mode = header('sec-fetch-mode');
+  if (mode !== undefined && mode !== 'navigate') return false;
+  const destination = header('sec-fetch-dest');
+  return destination === undefined || destination === 'document';
+}
+
 // Sign-in with GitHub and sign-out. Registered only while sign-in is on.
 export function registerSignInRoutes(
   app: FastifyInstance,
@@ -75,14 +91,17 @@ export function registerSignInRoutes(
   app.get(
     `${SIGNIN_PATH}/start`,
     { config: { access: 'public' }, exposeHeadRoute: false },
-    (_request, reply) => {
+    (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      reply.header('referrer-policy', 'no-referrer');
+      // Another website must not start sign-ins: each start takes one of a limited number of
+      // pending places, and enough of them push a person's own sign-in out.
+      if (!startedByThePerson(request)) return reply.redirect(`${boardOrigin}/`, 303);
       const { redirect, cookie } = signin.start();
       reply.setCookie(SIGNIN_COOKIE, cookie, {
         ...signinCookie,
         maxAge: SIGNIN_LIFETIME_MS / 1000,
       });
-      reply.header('cache-control', 'no-store');
-      reply.header('referrer-policy', 'no-referrer');
       return reply.redirect(redirect, 303);
     },
   );

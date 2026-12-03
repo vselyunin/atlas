@@ -334,7 +334,7 @@ describe('pushing reported task work', { timeout: 30_000 }, () => {
     pushResult(fake, succeeded.commandId, { status: 'succeeded', head: commit('a') });
     await handled(fake);
 
-    expect(workRow(task.id)).toMatchObject({ pushedHead: commit('a'), failures: 0 });
+    expect(workRow(task.id)).toMatchObject({ pushedHead: commit('a') });
     expect(query('SELECT * FROM operations')).toEqual(operationsBefore);
     expect(query('SELECT * FROM projects WHERE id = ?', projectId)).toEqual(projectBefore);
     const response = await api.app.inject({

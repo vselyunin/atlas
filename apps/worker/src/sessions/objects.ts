@@ -14,6 +14,11 @@ import type { Worktree } from './worktree.js';
 const run = promisify(execFile);
 const TIMEOUT_MS = 120_000;
 const MAX_LIST_BYTES = 256 * 1024 * 1024;
+// The most one copy may carry, measured as the pack Git builds from the new objects. The pack
+// is built without deltas, so its size is close to what the objects take in the project's store.
+// An agent fills its own folder as it likes; this bounds what one copy adds to that store.
+export const MAX_COPY_BYTES = 2 * 1024 * 1024 * 1024;
+export const COPY_TOO_LARGE = 'the new commits are larger than Atlas copies at once';
 // Everything the project already has, apart from task branches: their tips may not be copied yet.
 const PROJECT_REFS = ['--exclude=atlas/*', '--branches', '--tags', '--remotes'];
 // The agent writes the packs in its folder. Git reads them here outside the sandbox, so the
@@ -92,11 +97,22 @@ function copyObjects(
   list: string,
   env: NodeJS.ProcessEnv,
   agentEnv: NodeJS.ProcessEnv,
+  maxBytes: number,
 ) {
   return new Promise<void>((resolve, reject) => {
     const pack = spawn(
       'git',
-      [...CAREFUL, '--git-dir', commonDir, 'pack-objects', '--stdout', '-q'],
+      // No deltas: many near-equal large files would otherwise make a small pack and a large store.
+      [
+        ...CAREFUL,
+        '--git-dir',
+        commonDir,
+        'pack-objects',
+        '--stdout',
+        '-q',
+        '--window=0',
+        '--no-reuse-delta',
+      ],
       { timeout: TIMEOUT_MS, env: agentEnv, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     // `--strict` also checks each object's format before it is stored.
@@ -132,7 +148,16 @@ function copyObjects(
     // A process that exits early closes its pipe; its exit code reports the failure.
     pack.stdin.on('error', () => {});
     unpack.stdin.on('error', () => {});
-    pack.stdout.pipe(unpack.stdin);
+    // Handed on by hand and not with pipe(), so that nothing past the limit reaches the store.
+    let copied = 0;
+    pack.stdout.on('data', (data: Buffer) => {
+      if (failed) return;
+      copied += data.length;
+      if (copied > maxBytes) return fail(new Error(COPY_TOO_LARGE));
+      if (!unpack.stdin.write(data)) pack.stdout.pause();
+    });
+    unpack.stdin.on('drain', () => pack.stdout.resume());
+    pack.stdout.on('end', () => unpack.stdin.end());
     pack.stdin.end(list);
   });
 }
@@ -143,6 +168,7 @@ export async function importTaskObjects(
   root: string,
   worktree: Worktree,
   known?: string,
+  options: { maxBytes?: number } = {},
 ): Promise<string> {
   const env = childEnvironment(root);
   const agentEnv = {
@@ -168,7 +194,10 @@ export async function importTaskObjects(
   try {
     const missing = [tip, '--not', ...(known === undefined ? [] : [known]), ...PROJECT_REFS];
     const list = await git(['rev-list', '--objects', ...missing], agentEnv);
-    if (list.trim() !== '') await copyObjects(worktree.commonDir, list, env, agentEnv);
+    if (list.trim() !== '') {
+      const maxBytes = options.maxBytes ?? MAX_COPY_BYTES;
+      await copyObjects(worktree.commonDir, list, env, agentEnv, maxBytes);
+    }
     // Without the agent's folder: everything the branch needs must now be in the project's store.
     await git(['rev-list', '--objects', '--quiet', tip, '--not', ...PROJECT_REFS], env);
   } catch (error) {
@@ -181,20 +210,38 @@ export const IMPORT_FAILED = "The agent's commits could not be copied into the p
 
 // Keeps the project's store up to date while a session runs: copies at once, again whenever the
 // task branch moves, and a last time when the session ends.
-export function startObjectSync(root: string, worktree: Worktree, intervalMs: number) {
+// `onFailure` hears of a copy that fails while the session runs, once per failure in a row with
+// the same reason; the failure of the last copy is what `finish` resolves to.
+export function startObjectSync(
+  root: string,
+  worktree: Worktree,
+  intervalMs: number,
+  onFailure?: (message: string) => void,
+) {
   let known: string | undefined;
   let seen: string | undefined;
   let checking = false;
+  let finishing = false;
+  let told: string | null = null;
   let last: Promise<string | null> = Promise.resolve(null);
   // One copy at a time. Resolves to the failure, or null when the branch is complete.
   const copy = () => {
     last = last.then(async () => {
+      let failure: string | null = null;
       try {
         known = await importTaskObjects(root, worktree, known);
-        return null;
       } catch (error) {
-        return `${IMPORT_FAILED}: ${error instanceof Error ? error.message : String(error)}`;
+        failure = `${IMPORT_FAILED}: ${error instanceof Error ? error.message : String(error)}`;
       }
+      if (!finishing && failure !== null && failure !== told) {
+        try {
+          onFailure?.(failure);
+        } catch {
+          // Telling is best effort; the copy's result stands.
+        }
+      }
+      told = failure;
+      return failure;
     });
     return last;
   };
@@ -221,6 +268,7 @@ export function startObjectSync(root: string, worktree: Worktree, intervalMs: nu
     // Stops watching and makes the last copy, giving up on it after the deadline.
     finish(deadlineMs = 60_000): Promise<string | null> {
       clearInterval(timer);
+      finishing = true;
       let deadline: NodeJS.Timeout | undefined;
       const late = new Promise<string>((resolve) => {
         deadline = setTimeout(() => resolve(`${IMPORT_FAILED}: it took too long`), deadlineMs);

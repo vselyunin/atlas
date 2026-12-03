@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodType } from 'zod';
+import { AppFileUnreadable } from '../github/app-file.js';
 
 export class ApiError extends Error {
   constructor(
@@ -34,6 +35,17 @@ export function registerErrorHandlers(app: FastifyInstance) {
       return reply
         .code(error.statusCode)
         .send({ error: { code: error.code, message: error.message } });
+    }
+    if (error instanceof AppFileUnreadable) {
+      // The path is not secret, but it stays in the log of the machine that holds the file.
+      request.log.error({ requestId: request.id, path: error.path }, 'GitHub App file unreadable');
+      return reply.code(503).send({
+        error: {
+          code: 'app_file_unreadable',
+          message:
+            'Atlas cannot read its GitHub App file. Check the file on the machine that runs the API',
+        },
+      });
     }
     const status = error instanceof Error && 'statusCode' in error ? error.statusCode : undefined;
     if (typeof status === 'number' && status >= 400 && status < 500) {
