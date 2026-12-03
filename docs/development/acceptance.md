@@ -389,6 +389,16 @@ can overwrite; and the Board sentence for a merged pull request is now "Pull req
 with the expected text changed in `apps/board/tests/pull-request-note.test.tsx` and
 `apps/board/tests/pull-request-sentences.test.tsx`, because the card may have been moved out of
 Done.
+One independent reviewer then read the whole change of 2026-12-03 and ran the four new test
+files, no whole suite and no browser. It found nothing critical and two important issues, both
+fixed and self-reviewed only: the copy limit counted a pack with deltas, and a pull request
+step's wait could outlive its push failure. Also fixed from its minor findings: a note for
+process 1 is never signalled, and the protocol no longer says every route answers 503 for an
+unreadable App file. Left as they are: a task whose branch was deleted while a push failure is
+stored keeps showing the failure until a new commit or a relink; a process note holds no boot
+ID and checks only the group's leader; the copy limit is tested only on the first part of a
+pack; and the sign-in check relies on Fetch Metadata headers, which browsers send only to
+HTTPS and loopback addresses.
 With the agent sandbox off, or a
 Worker outside its container, a task agent can read the push token.
 

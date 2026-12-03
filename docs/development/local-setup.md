@@ -734,7 +734,8 @@ name. What this means in use:
   the same cause, and the branch stays unusable in the project folder until a later copy works.
   If the last copy fails, the session ends with the same sentence and the cause. The commits
   are then still in the agent's object folder.
-- One copy carries at most 2 GiB, measured as the pack Git builds from the new commits. Larger
+- One copy carries at most 2 GiB, measured as the pack Git builds from the new commits,
+  without deltas so that its size is close to what the store gains. Larger
   work fails with "the new commits are larger than Atlas copies at once" and is not copied;
   nothing in Atlas splits it. Objects of a refused copy that were already stored stay in the
   project's store as unused objects until Git removes them. The limit is per copy: an agent can
