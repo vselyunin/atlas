@@ -462,7 +462,7 @@ shows that first, as before.
 | ----- | ----------------------------------------------------------------------------------------------------- |
 | red   | "Push failed: …" or "Pull request failed: …", with what failed                                        |
 | blue  | "Pushing the work to GitHub" (also while the pull request is being opened)                            |
-| green | "Pull request open", with its link in the panel; or "Pull request merged; the card is in Done"        |
+| green | "Pull request open", with its link in the panel; or "Pull request merged"                             |
 | amber | the pull request was closed without a merge, or GitHub no longer shows it; the card can leave Working |
 | amber | "Waiting for you; nothing committed yet"                                                              |
 

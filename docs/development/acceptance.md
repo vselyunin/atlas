@@ -382,11 +382,13 @@ text. Three findings left open then were fixed on 2026-12-03, self-reviewed only
 commit cannot be read no longer clears a stored push failure; a merged card that was moved out
 of Done and then got new unmerged commits can no longer be moved back to Done by hand; and
 while a push failure is stored and the push is still wanted, a failing pull request step waits
-longer after each failure. Open: the test "never touches the project state" in
-`apps/api/tests/push-flow.test.ts` checks a value a later step can overwrite, which is unlikely
-to fail but possible; and the Board sentence "Pull request merged; the card is in Done" is also
-shown for a merged card that was moved out of Done, because two existing tests assert the
-wording. Both need a change to existing tests.
+longer after each failure. Two more were fixed the same day with the user's permission to
+change existing tests: the test "never touches the project state" in
+`apps/api/tests/push-flow.test.ts` no longer checks `failures`, a value the pull request step
+can overwrite; and the Board sentence for a merged pull request is now "Pull request merged",
+with the expected text changed in `apps/board/tests/pull-request-note.test.tsx` and
+`apps/board/tests/pull-request-sentences.test.tsx`, because the card may have been moved out of
+Done.
 With the agent sandbox off, or a
 Worker outside its container, a task agent can read the push token.
 
