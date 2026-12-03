@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { loadConfig, prepareConfig } from './config.js';
 import type { WorkerConfigInput } from './config.js';
+import { adoptChildNotes } from './state/children.js';
 import { acquireLock } from './state/lock.js';
 import { Journal } from './state/journal.js';
 import { connect } from './connection.js';
@@ -9,19 +10,28 @@ import { workspaceProblem } from './repositories/permissions.js';
 export function startWorker(input: WorkerConfigInput): { stop(): Promise<void> } {
   const config = prepareConfig(input);
   const release = acquireLock(config.stateDir);
+  let notes: ReturnType<typeof adoptChildNotes> | undefined;
   try {
+    // Before any command runs: a Git process of a killed Worker must not write beside a new one.
+    notes = adoptChildNotes(config.stateDir);
+    if (notes.ended > 0) {
+      console.error(`Ended ${String(notes.ended)} Git process(es) an earlier Worker left running.`);
+    }
     const journal = new Journal(config.stateDir);
     const connection = connect(config, journal);
+    const kept = notes;
     return {
       async stop() {
         try {
           await connection.stop();
         } finally {
+          kept.stop();
           release();
         }
       },
     };
   } catch (error) {
+    notes?.stop();
     release();
     throw error;
   }

@@ -272,7 +272,14 @@ export class SessionManager {
       };
       this.sessions.set(sessionId, session);
       // The agent's commits are in its own object folder until the Worker copies them.
-      const objects = startObjectSync(this.root, worktree, this.objectSyncMs);
+      // A copy that fails is said in the terminal while the session runs, not only at its exit.
+      const objects = startObjectSync(this.root, worktree, this.objectSyncMs, (message) => {
+        if (this.sessions.get(sessionId) !== session) return;
+        this.emit({
+          type: 'session.output',
+          payload: { sessionId, runId: session.runId, data: `\r\nAtlas: ${message}\r\n` },
+        });
+      });
       this.emit({
         type: 'session.started',
         payload: { sessionId, runId, worktreePath: path, branch },
