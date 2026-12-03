@@ -567,14 +567,13 @@ export class TaskPullRequests {
     const { github } = this.options;
     if (this.closed || !github) return;
     const projectId = this.projectOf(taskId);
-    if (projectId === null) return;
-    const enabled = this.enabledFor(projectId);
-    if (!enabled) return;
-    const row = this.current(taskId, enabled.link.repositoryId);
-    if (!row || !needsPullRequest(row)) {
+    const enabled = projectId === null ? null : this.enabledFor(projectId);
+    const row = enabled ? this.current(taskId, enabled.link.repositoryId) : undefined;
+    // The step's own wait holds only beside the push failure it was started for.
+    if (!row || !needsPullRequest(row) || errorStage(row.errorCode) !== 'push' || !wantsPush(row)) {
       this.stepWaits.delete(taskId);
-      return;
     }
+    if (!enabled || !row || !needsPullRequest(row)) return;
     if (!this.due(row, 'pull_request')) return;
     const held = this.stepWaits.get(taskId);
     if (held && held.nextAttemptAt > this.now()) return;

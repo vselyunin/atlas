@@ -187,8 +187,44 @@ describe('a pull request step that fails beside a stored push failure', { timeou
       pushedHead: commit('b'),
     });
 
+    // The wait belongs to the push failure: once the agent's branch is back at the pushed commit
+    // the failure is cleared, and the step runs on the next tick, long before its wait ends.
+    reportWork(worker, task.id, commit('b'));
+    await handled(worker);
+    expect(workRow(api, task.id)?.errorCode).toBeNull();
+    api.tick();
+    await until(() => workRow(api, task.id)?.prState === 'open', 'The pull request, at once');
+    github.pulls.close(workRow(api, task.id)?.prNumber ?? 0);
+  });
+
+  it('ends its wait with a step that works', async () => {
+    fake = await connectPushWorker(api.app);
+    const worker = fake;
+    const { task } = await linkedTask(api, fake);
+    const row = await pushAndOpen(api, fake, task.id, commit('a'));
+    github.pulls.close(row.prNumber ?? 0);
+    api.tick();
+    await until(() => workRow(api, task.id)?.prState === 'closed', 'The closed pull request');
+    github.pulls.failNext(500);
+    await pushCommit(fake, task.id, commit('b'));
+    await until(() => workRow(api, task.id)?.errorCode === 'github_unavailable', 'Step failure');
+    reportWork(fake, task.id, commit('c'));
+    const refused = await nextPush(fake);
+    pushResult(fake, refused.commandId, { status: 'failed', code: 'remote_changed' });
+    await handled(fake);
+    api.advance(30_000);
+    github.pulls.failNext(500);
+    api.tick();
+    await until(() => stepFailures() === 2, 'The second step failure');
+    const refuseRetry = async () => {
+      api.tick();
+      const retry = await nextPush(worker);
+      pushResult(worker, retry.commandId, { status: 'failed', code: 'remote_changed' });
+      await handled(worker);
+    };
+
     // A step that works ends the wait.
-    api.advance(300_000);
+    api.advance(60_000);
     await refuseRetry();
     api.tick();
     await until(() => workRow(api, task.id)?.prState === 'open', 'The opened pull request');
