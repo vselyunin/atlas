@@ -39,7 +39,7 @@ it.each<[SessionReason, string | null, string]>([
   ['push_failed', 'remote_changed', 'Push failed: someone else pushed'],
   ['pull_request_failed', 'no_base_branch', 'Pull request failed: the repository has no base'],
   ['pull_request_open', null, 'Pull request open'],
-  ['pull_request_merged', null, 'Pull request merged; the card is in Done'],
+  ['pull_request_merged', null, 'Pull request merged'],
   ['pull_request_closed', null, 'Pull request closed without a merge'],
   ['pull_request_unreachable', null, 'GitHub no longer shows the pull request'],
   ['nothing_committed', null, 'Waiting for you; nothing committed yet'],

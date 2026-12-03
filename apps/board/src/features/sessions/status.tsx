@@ -91,7 +91,7 @@ export function statusSentence(summary: StatusFields): string {
     case 'pull_request_open':
       return 'Pull request open';
     case 'pull_request_merged':
-      return 'Pull request merged; the card is in Done';
+      return 'Pull request merged';
     case 'pull_request_closed':
       return 'Pull request closed without a merge; the card can leave Working';
     case 'pull_request_unreachable':

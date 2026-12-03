@@ -13,7 +13,7 @@ const summary = (reason: SessionReason, message: string | null = null): SessionS
 it.each<[SessionReason, string]>([
   ['pushing', 'Pushing the work to GitHub'],
   ['pull_request_open', 'Pull request open'],
-  ['pull_request_merged', 'Pull request merged; the card is in Done'],
+  ['pull_request_merged', 'Pull request merged'],
   ['pull_request_closed', 'Pull request closed without a merge; the card can leave Working'],
   [
     'pull_request_unreachable',
