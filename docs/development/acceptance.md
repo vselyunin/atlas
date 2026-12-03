@@ -335,8 +335,8 @@ issues: the Worker could be stalled through the task branch file, a session's ex
 lost while its last commits were copied, and the Worker's Git reads agent-written packs
 outside the sandbox. The first two were fixed and the third reduced and documented; these
 fixes were self-reviewed only. The reviewer did not check the real sandbox or the Docker
-tests; the coordinating agent ran those. Not done from its minor findings: a size limit on
-copied objects, a forged-pack test in the suite, and showing a failed copy while the session
+tests; the coordinating agent ran those. Its three minor findings were done on 2026-12-03, self-reviewed only: a size limit on
+one copy (2 GiB), a forged-pack test in the suite, and showing a failed copy while the session
 still runs. The change was run with a real logged-in Claude in the re-check of 2026-11-25.
 
 The GitHub connection work (sign-in, setup, members, repository links and clones) was split
@@ -347,10 +347,11 @@ self-reviewed when made. A second independent review of the whole branch then re
 contracts, API and Worker code in full, and the Board and the tests in part; it ran no tests. It
 found no critical issue and one important one: the commit that added `apps/api/vitest.config.ts`
 did not record the user's approval, which is recorded below. Of its six minor findings, the
-branch-list limit was fixed, self-reviewed only. Open: pending sign-ins can be pushed out by
-another website's requests, a native Worker that crashes leaves its Git processes running, an
-unknown `/api/v1` path answers "sign in" instead of "not found" with sign-in on, and an App file
-that becomes unreadable while the API runs gives an unexplained error. The fix to the create
+branch-list limit was fixed, self-reviewed only. The four findings left open then were fixed on 2026-12-03, self-reviewed only: another
+website's requests no longer start sign-ins, the next Worker to start ends the Git processes a
+killed Worker left running, an unknown `/api/v1` path answers "not found" with sign-in on, and
+an App file that becomes unreadable while the API runs is explained (503 `app_file_unreadable`).
+The sign-in fix relies on the browser's Fetch Metadata headers and was not tried in a browser. The fix to the create
 dialog's refusal message was also self-reviewed only.
 
 The task pull request work (the Worker reporting and pushing a task branch, the API opening and
@@ -377,13 +378,15 @@ pull request against local stand-ins) and the Docker tests (3 files) pass when t
 still moved to Done by keyboard. Not checked: the pull request states and the lock in a
 browser, and the whole flow against github.com, including whether GitHub accepts opening a
 pull request with the App's token and whether its "already exists" answer has the expected
-text. Open: the test "never touches the project state" in `apps/api/tests/push-flow.test.ts`
-checks a value a later step can overwrite, which is unlikely to fail but possible; a report whose commit cannot be read clears a stored push
-failure; and a merged card that was moved out of Done and then got new unmerged commits can be
-moved back to Done by hand until its next pull request opens; while a push failure is stored
-and the push is still wanted, a failing pull request step is tried again every minute with no
-growing wait; and the Board sentence "Pull request merged; the card is in Done" is also shown
-for a merged card that was moved out of Done, because two existing tests assert the wording.
+text. Three findings left open then were fixed on 2026-12-03, self-reviewed only: a report whose
+commit cannot be read no longer clears a stored push failure; a merged card that was moved out
+of Done and then got new unmerged commits can no longer be moved back to Done by hand; and
+while a push failure is stored and the push is still wanted, a failing pull request step waits
+longer after each failure. Open: the test "never touches the project state" in
+`apps/api/tests/push-flow.test.ts` checks a value a later step can overwrite, which is unlikely
+to fail but possible; and the Board sentence "Pull request merged; the card is in Done" is also
+shown for a merged card that was moved out of Done, because two existing tests assert the
+wording. Both need a change to existing tests.
 With the agent sandbox off, or a
 Worker outside its container, a task agent can read the push token.
 
